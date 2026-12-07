@@ -543,7 +543,7 @@ class CaseReviewDialog(QDialog):
         self.consistency_note.setText(
             f"{source} · Uses fields that agree with the submitted form. "
             "Change the source in OCR Comparison. "
-            "The pilot address reference covers villages in Sobang."
+            "The offline address reference covers all 38 provinces."
         )
         findings = assess_ktp_consistency(matching_values)
         self.consistency_table.setRowCount(len(findings))

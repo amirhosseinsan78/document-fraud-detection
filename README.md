@@ -80,11 +80,13 @@ remain visible in the queue and when reopening the case.
 selected OCR result also agree with the KTP rules or the pilot reference. It checks
 NIK structure, its relationship to the printed birth date and recorded sex, and birth
 and issuance chronology. The rule source is [PP 40/2019, Articles 30–31](https://peraturan.bpk.go.id/Download/99816/PP%20Nomor%2040%20Tahun%202019.pdf#page=26).
-The address lookup covers the villages in Sobang, Lebak, Banten from the
-[2025 Lebak Village Index](https://www.dpmd.lebakkab.go.id/public/unduh/bankdata/1762244295_a7827f00d16ddc32365e.pdf#page=8).
-It reports other locations as outside that reference. The lookup concerns administrative
-geography. Confirmation of NIK issuance or of a person's residence requires authorized
-independent evidence.
+The offline address lookup covers 38 provinces, 514 regencies or cities, 7,285 districts,
+and 83,762 villages or urban wards. It compares the full administrative path in the
+[pinned wilayah snapshot](https://github.com/cahyadsn/wilayah/blob/d68e8d5516f969d1905d0b2940f20034becb0db7/db/wilayah.sql)
+based on [Kemendagri's 2025 reference](https://peraturan.bpk.go.id/Details/322942/keputusan-mendagri-no-nomor-30022-2138-tahun).
+Unknown or ambiguous names are sent for manual review. Known areas under a different
+parent are reported as inconsistent. Confirmation of a person's residence or NIK issuance
+requires independent evidence.
 
 This first slice is a local workspace for synthetic cases. It saves submitted
 fields and original image bytes in a separate SQLite file next to the report

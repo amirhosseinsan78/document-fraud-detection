@@ -1,7 +1,11 @@
+import sqlite3
+from contextlib import closing
 from datetime import date
+from importlib.resources import as_file, files
 
 import pytest
 
+from euroid_forensics.document_validation.indonesia_regions import REFERENCE_FILE
 from euroid_forensics.document_validation.ktp_consistency import assess_ktp_consistency
 
 
@@ -57,18 +61,112 @@ def test_issue_date_chronology(issued, status):
 
 
 @pytest.mark.parametrize(
-    "province, district, village, status",
+    "province, city, district, village, status, detail",
     [
-        ("Provinsi Banten", "Kec. Sobang", "Desa Hariang", "Consistent"),
-        ("Banten", "Sobang", "Bejod", "Inconsistent"),
-        ("Banten", "Wanasalam", "Bejod", "Needs manual review"),
-        ("", "Sobang", "Hariang", "Needs manual review"),
+        (
+            "Provinsi Banten",
+            "Kab. Lebak",
+            "Kec. Sobang",
+            "Desa Hariang",
+            "Consistent",
+            "Sobang › Hariang",
+        ),
+        ("Banten", "Lebak", "Sobang", "Bejod", "Inconsistent", "different parent"),
+        ("Banten", "Lebak", "Wanasalam", "Bejod", "Consistent", "Wanasalam › Bejod"),
+        ("Banten", "Lebak", "Sobang", "Sukajaya", "Consistent", "Sobang › Sukajaya"),
+        ("Banten", "Lebak", "Sajira", "Sukajaya", "Consistent", "Sajira › Sukajaya"),
+        (
+            "Banten",
+            "Kota Lebak",
+            "Sobang",
+            "Hariang",
+            "Inconsistent",
+            "different administrative type",
+        ),
+        (
+            "D.K.I. Jakarta",
+            "Kota Jakarta Pusat",
+            "Gambir",
+            "Kel. Gambir",
+            "Consistent",
+            "Jakarta Pusat",
+        ),
+        (
+            "D.I. Yogyakarta",
+            "Yogyakarta",
+            "Tegalrejo",
+            "Kricak",
+            "Consistent",
+            "Tegalrejo › Kricak",
+        ),
+        ("Jawa Barat", "Bandung", "Cimenyan", "Cimenyan", "Consistent", "Kabupaten Bandung"),
+        ("Jawa Barat", "Kota Bandung", "Cimenyan", "Cimenyan", "Inconsistent", "different parent"),
+        ("Jawa Barat", "Lebak", "Sobang", "Hariang", "Inconsistent", "Kabupaten / Kota"),
+        (
+            "Bali",
+            "Kota Denpasar",
+            "Denpasar Selatan",
+            "Sanur",
+            "Consistent",
+            "Denpasar Selatan › Sanur",
+        ),
+        (
+            "Papua Barat Daya",
+            "Kota Sorong",
+            "Distrik Sorong",
+            "Kel. Remu Utara",
+            "Consistent",
+            "Sorong › Remu Utara",
+        ),
+        ("", "Lebak", "Sobang", "Hariang", "Needs manual review", "Provinsi"),
+        (
+            "Banten",
+            "Lebak",
+            "Sobang",
+            "Synthetic locality",
+            "Needs manual review",
+            "historical name",
+        ),
     ],
 )
-def test_address_consistency_distinguishes_missing_and_out_of_scope(
-    province, district, village, status
+def test_address_consistency_checks_the_complete_path(
+    province, city, district, village, status, detail
 ):
     findings = assess_ktp_consistency(
-        {"province": province, "city": "Kabupaten Lebak", "district": district, "village": village}
+        {"province": province, "city": city, "district": district, "village": village}
     )
     assert findings[-1][0:2] == ("Administrative address", status)
+    assert detail in findings[-1][2]
+
+
+@pytest.mark.parametrize(
+    "village,status",
+    [("Sorkam Kanan", "Needs manual review"), ("Desa Sorkam Kanan", "Consistent")],
+)
+def test_address_consistency_uses_explicit_type_to_resolve_same_name(village, status):
+    findings = assess_ktp_consistency(
+        {
+            "province": "Sumatera Utara",
+            "city": "Tapanuli Tengah",
+            "district": "Sorkam Barat",
+            "village": village,
+        }
+    )
+    assert findings[-1][1] == status
+
+
+def test_reference_covers_each_level_and_has_no_orphan_regions():
+    reference = files("euroid_forensics").joinpath("assets", "indonesia_regions", REFERENCE_FILE)
+    with as_file(reference) as file_path:
+        with closing(sqlite3.connect(f"{file_path.as_uri()}?mode=ro", uri=True)) as db:
+            assert db.execute("SELECT level, count(*) FROM region GROUP BY level").fetchall() == [
+                (1, 38),
+                (2, 514),
+                (3, 7285),
+                (4, 83762),
+            ]
+            assert db.execute(
+                """SELECT count(*) FROM region AS child
+                LEFT JOIN region AS parent ON child.parent = parent.code
+                WHERE child.level > 1 AND (parent.code IS NULL OR parent.level != child.level - 1)"""
+            ).fetchone() == (0,)

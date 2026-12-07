@@ -31,7 +31,10 @@ build = ["pyinstaller>=6.10,<7"]
 calibration = ["scikit-learn>=1.5,<2"]
 
 [tool.setuptools.package-data]
-euroid_forensics = ["assets/*.svg", "assets/*.png", "assets/*.ico", "assets/c2pa/*.pem"]
+euroid_forensics = [
+  "assets/*.svg", "assets/*.png", "assets/*.ico", "assets/c2pa/*.pem",
+  "assets/indonesia_regions/*.sqlite3", "assets/indonesia_regions/*.txt",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

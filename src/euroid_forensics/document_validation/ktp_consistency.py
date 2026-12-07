@@ -5,24 +5,11 @@ import unicodedata
 from collections.abc import Mapping
 from datetime import date, datetime
 
+from euroid_forensics.document_validation.indonesia_regions import assess_administrative_address
+
 CONSISTENT = "Consistent"
 INCONSISTENT = "Inconsistent"
 REVIEW = "Needs manual review"
-
-# Kabupaten Lebak, 2025 Village Index, entries 281–290.
-# https://www.dpmd.lebakkab.go.id/public/unduh/bankdata/1762244295_a7827f00d16ddc32365e.pdf
-SOBANG_VILLAGES = {
-    "ciparasi",
-    "sobang",
-    "sindanglaya",
-    "sukamaju",
-    "sukajaya",
-    "hariang",
-    "majasari",
-    "sinar jaya",
-    "cirompang",
-    "sukaresmi",
-}
 
 
 def assess_ktp_consistency(
@@ -41,7 +28,7 @@ def assess_ktp_consistency(
     else:
         chronology = (CONSISTENT, "The issue date is on or after birth and is not in the future.")
     findings.append(("Birth and issue dates", *chronology))
-    findings.append(("Administrative address", *_assess_address(values)))
+    findings.append(("Administrative address", *assess_administrative_address(values)))
     return findings
 
 
@@ -119,32 +106,3 @@ def _assess_nik(nik: str, birth: date | None, gender: str) -> list[tuple[str, st
 def _place_name(value: str) -> str:
     value = unicodedata.normalize("NFKC", value).casefold()
     return " ".join(re.findall(r"[^\W_]+", value))
-
-
-def _assess_address(values: Mapping[str, str]) -> tuple[str, str]:
-    labels = {
-        "province": "Provinsi",
-        "city": "Kabupaten / Kota",
-        "district": "Kecamatan",
-        "village": "Kelurahan / Desa",
-    }
-    parts = {key: _place_name(values.get(key, "")) for key in labels}
-    missing = [label for key, label in labels.items() if not parts[key]]
-    if missing:
-        return (REVIEW, f"Confirm the following on the original card: {', '.join(missing)}.")
-    province, city, district, village = parts.values()
-    province = province.removeprefix("provinsi ")
-    city = city.removeprefix("kabupaten ").removeprefix("kab ")
-    district = district.removeprefix("kecamatan ").removeprefix("kec ")
-    if (province, city, district) != ("banten", "lebak", "sobang"):
-        return (REVIEW, "This location is outside the Banten › Lebak › Sobang pilot reference.")
-    village = village.removeprefix("desa ")
-    if village in SOBANG_VILLAGES:
-        return (
-            CONSISTENT,
-            "The village is listed under Sobang, Lebak, Banten (2025 Lebak Village Index).",
-        )
-    return (
-        INCONSISTENT,
-        "The village name was not found under Sobang in the 2025 Lebak Village Index. Verify its spelling and the district.",
-    )

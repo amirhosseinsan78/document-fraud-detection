@@ -381,10 +381,10 @@ def test_document_consistency_follows_the_selected_ocr_source(qtbot, saved_case)
         birth_date="18-04-2020",
         gender="Laki-laki",
         issue_date="19-04-2020",
-        province="Banten",
-        city="Lebak",
-        district="Sobang",
-        village="Hariang",
+        province="DKI Jakarta",
+        city="Kota Jakarta Pusat",
+        district="Gambir",
+        village="Kel. Gambir",
     )
     fields = validate_fields(values, {})
     readings = {key: [(value, 99)] for key, value in values.items()}
@@ -415,5 +415,6 @@ def test_document_consistency_follows_the_selected_ocr_source(qtbot, saved_case)
 
     dialog.result_source.setCurrentIndex(dialog.result_source.findData("submission"))
     assert table.item(address_row, 1).text() == "Consistent"
+    assert "Jakarta Pusat › Gambir › Gambir" in table.item(address_row, 2).text()
     assert dialog.consistency_note.text().startswith("Submission OCR")
     assert repo.load_review(case.case_id).status == case.status
