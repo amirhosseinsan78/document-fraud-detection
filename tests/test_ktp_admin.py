@@ -70,7 +70,11 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
     assert not dialog.model_button.isVisible()
     qtbot.mouseClick(dialog.forensics_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 0)
-    assert "Inconclusive" in dialog.file_note.text()
+    assert "consider requesting a new photo" in dialog.file_note.text()
+    assert "whole photo" in dialog.file_note.text()
+    for name in ("Sharpness", "Lighting", "Contrast"):
+        [match] = dialog.forensics_table.findItems(name, Qt.MatchFlag.MatchExactly)
+        assert dialog.forensics_table.item(match.row(), 1).text() == "Consider retake"
     assert dialog.forensics_table.item(0, 1).text() == "Consistent"
     assert not dialog.forensics_table.findItems(
         "Learned tamper localization", Qt.MatchFlag.MatchExactly
@@ -90,6 +94,11 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
     assert dialog.forensics_table.item(0, 1).text() == "Consistent"
     saved = repo.load_review("legacy-case").forensics
     assert saved["file"]["checks"][0][1] == "Consistent"
+    saved_checks = {name: (status, evidence) for name, status, evidence in saved["file"]["checks"]}
+    assert saved_checks["Sharpness"][0] == "Consider retake"
+    assert "focus on the NIK" in saved_checks["Sharpness"][1]
+    assert saved_checks["Lighting"][0] == "Consider retake"
+    assert saved_checks["Contrast"][0] == "Consider retake"
     assert len(saved["models"]["results"]) == 2
     reopened = CaseReviewDialog(repo, "legacy-case")
     qtbot.addWidget(reopened)
@@ -97,6 +106,8 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
     assert reopened.model_table.rowCount() == 2
     assert "Saved summary" in reopened.model_note.text()
     assert "Saved report" in reopened.file_note.text()
+    assert "consider requesting a new photo" in reopened.file_note.text()
+    assert reopened.actions.findData(APPROVED) >= 0
     assert reopened.tabs.currentIndex() == 0
     assert reopened.forensics_view.model.count() == 2
     assert not reopened.forensics_view.mode.isEnabled()
@@ -209,29 +220,30 @@ def test_admin_can_inspect_saved_photo_even_when_preview_is_unavailable(
     )
 
 
-def test_admin_can_refresh_a_report_saved_before_full_file_validation(qtbot, saved_case):
+def test_admin_can_refresh_a_report_saved_before_photo_quality_checks(qtbot, saved_case):
     repo, _, _ = saved_case
     case = repo.load_review("legacy-case")
     repo.save_forensics(
         case,
         "file",
         {
+            "version": 2,
             "checks": [
                 ("File structure", "Readable", "Old container-only evidence."),
                 ("Learned tamper localization", "Not run", "No model configured."),
-            ]
+            ],
         },
     )
     dialog = CaseReviewDialog(repo, "legacy-case")
     qtbot.addWidget(dialog)
     dialog.show()
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() == 1)
-    assert "Rerun for full file validation" in dialog.file_note.text()
+    assert "Rerun for the latest file and photo quality checks" in dialog.file_note.text()
     dialog.tabs.setCurrentWidget(dialog.file_tab)
     qtbot.mouseClick(dialog.forensics_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 1)
     assert "Rerun" not in dialog.file_note.text()
     assert any(
-        "all pixels decoded" in evidence
-        for _, _, evidence in repo.load_review("legacy-case").forensics["file"]["checks"]
+        name == "Sharpness" and status == "Consider retake"
+        for name, status, _ in repo.load_review("legacy-case").forensics["file"]["checks"]
     )

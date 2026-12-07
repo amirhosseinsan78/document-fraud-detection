@@ -27,7 +27,11 @@ from PySide6.QtWidgets import (
 
 from euroid_forensics.domain.ktp_intake import FIELDS
 from euroid_forensics.fraud_detection.model_runner import run_models
-from euroid_forensics.fraud_detection.provenance import FILE_CHECK_VERSION, inspect_file
+from euroid_forensics.fraud_detection.provenance import (
+    FILE_CHECK_VERSION,
+    PHOTO_QUALITY_RETAKE,
+    inspect_file,
+)
 from euroid_forensics.image_processing.loading import decode_image, verify_image_container
 from euroid_forensics.ocr.ktp import (
     FORMAT_MATCH,
@@ -645,10 +649,15 @@ class CaseReviewDialog(QDialog):
 
     def _check_file(self):
         if self.file_case is not None and self.worker is None:
-            self._run(partial(self._inspect_file, self.file_case), self._show_file_checks)
+            self._run(
+                partial(self._inspect_file, self.file_case, self.card.asset),
+                self._show_file_checks,
+            )
 
-    def _inspect_file(self, case, cancel):
-        result = inspect_file(case.image, case.image_sha256, stored_size=case.image_size)
+    def _inspect_file(self, case, asset, cancel):
+        result = inspect_file(
+            case.image, case.image_sha256, stored_size=case.image_size, asset=asset
+        )
         if not cancel.is_set():
             self.repository.save_forensics(
                 case,
@@ -671,10 +680,17 @@ class CaseReviewDialog(QDialog):
         note = "Inconclusive · file checks only. Not an authenticity decision."
         if any(status == "Review" for _, status, _ in checks):
             note = "File issue found · see the checks below. Not an authenticity decision."
+        elif any(status == PHOTO_QUALITY_RETAKE for _, status, _ in checks):
+            note = (
+                "Photo quality flags · consider requesting a new photo if card details are "
+                "hard to read. Not an authenticity decision."
+            )
+        if any(name == "Sharpness" for name, _, _ in checks):
+            note += " Quality estimates use the whole photo, including its background."
         if restored:
             note += " Saved report."
             if result.get("version") != FILE_CHECK_VERSION:
-                note += " Rerun for full file validation."
+                note += " Rerun for the latest file and photo quality checks."
         else:
             self.message.setText("Local file checks complete.")
         self.file_note.setText(note)

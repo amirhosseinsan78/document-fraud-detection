@@ -11,6 +11,12 @@ validation. Missing metadata is an observation. The signature verifier is marked
 Local model analysis has its own **AI model results** tab with model controls, progress
 and visualization maps.
 
+For a verified KTP photo, **File checks** also reports sharpness, lighting, and contrast
+using the local acquisition-quality checks. A **Consider retake** row describes the
+observation and gives a concrete capture suggestion. The measurements use the whole photo,
+including the background, and use provisional thresholds. Retake requests are an admin
+decision. Rerun a previously saved file report to add the quality results.
+
 ## Candidate tools
 
 - DiffNet (ECCV 2026): document manipulation localization; evaluate published code/weights and license before installing: https://github.com/Mohamed-Dhouib/DiffNet and https://doi.org/10.1007/978-3-032-37196-6_7 . Retrieved release documentation was inconsistent across snapshots; verify actual release contents.
