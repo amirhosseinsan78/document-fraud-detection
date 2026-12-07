@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from euroid_forensics.document_validation.ktp_consistency import assess_ktp_consistency
 from euroid_forensics.domain.ktp_intake import FIELDS
 from euroid_forensics.fraud_detection.model_runner import run_models
 from euroid_forensics.fraud_detection.provenance import (
@@ -32,6 +33,11 @@ from euroid_forensics.fraud_detection.provenance import (
     PHOTO_QUALITY_RETAKE,
     inspect_file,
     summarize_file_checks,
+)
+from euroid_forensics.fraud_detection.risk_engine import (
+    assess_local_risk,
+    assess_risk,
+    stored_assessment,
 )
 from euroid_forensics.image_processing.loading import decode_image, verify_image_container
 from euroid_forensics.ocr.ktp import (
@@ -159,6 +165,30 @@ class CaseReviewDialog(QDialog):
         self.ocr_layout.setSpacing(5)
         self.ocr_tab = scrollable_workspace(self.ocr_page)
         self.tabs.addTab(self.ocr_tab, "OCR Comparison")
+
+        consistency_page = QWidget()
+        consistency_layout = CompactPageLayout(consistency_page)
+        consistency_layout.setContentsMargins(6, 6, 6, 6)
+        self.consistency_note = QLabel()
+        self.consistency_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.consistency_note.setWordWrap(True)
+        consistency_layout.addWidget(self.consistency_note)
+        self.consistency_table = QTableWidget(0, 3)
+        self.consistency_table.setHorizontalHeaderLabels(["Check", "Result", "Evidence / scope"])
+        self.consistency_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.consistency_table.setWordWrap(True)
+        self.consistency_table.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.consistency_table.setAlternatingRowColors(True)
+        self.consistency_table.verticalHeader().hide()
+        header = self.consistency_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.sectionResized.connect(lambda *_: self.consistency_table.resizeRowsToContents())
+        consistency_layout.addWidget(self.consistency_table, 1)
+        self.consistency_tab = scrollable_workspace(consistency_page)
+        self.tabs.addTab(self.consistency_tab, "Document Consistency")
+
         file_page = QWidget()
         file_layout = CompactPageLayout(file_page)
         file_layout.setContentsMargins(6, 6, 6, 6)
@@ -390,7 +420,11 @@ class CaseReviewDialog(QDialog):
                 self._show_file_checks(file_report, restored=True)
             model_report = reports.get("models", {})
             if isinstance(model_report.get("results"), list):
-                self._show_models(model_report["results"], restored=True)
+                self._show_models(
+                    model_report["results"],
+                    restored=True,
+                    assessment=model_report.get("risk_assessment"),
+                )
         if case.status == PENDING:
             if asset is not None:
                 self.actions.addItem("Approve", APPROVED)
@@ -414,6 +448,7 @@ class CaseReviewDialog(QDialog):
     def _show_comparison(self, comparison, *, admin_run):
         self.comparison = comparison
         checks = comparison.get("fields", {})
+        self._show_consistency(checks if self.case is not None else {}, admin_run=admin_run)
         for row, field in enumerate(FIELDS):
             check = checks.get(field.key, {})
             read_value = str(check.get("display_value") or check.get("value") or "—")
@@ -494,6 +529,30 @@ class CaseReviewDialog(QDialog):
             + (f"{comparison['engine']} · " if comparison.get("engine") else "")
             + (note or "No saved OCR result. Run OCR on the saved photo to compare fields.")
         )
+
+    def _show_consistency(self, checks, *, admin_run):
+        matching_values = {}
+        for key, check in checks.items():
+            if not isinstance(check, dict) or check.get("status") not in {MATCH, FORMAT_MATCH}:
+                continue
+            value = check.get("normalized") or check.get("value")
+            if isinstance(value, str):
+                matching_values[key] = value
+
+        source = "Admin OCR" if admin_run else "Submission OCR"
+        self.consistency_note.setText(
+            f"{source} · Uses fields that agree with the submitted form. "
+            "Change the source in OCR Comparison. "
+            "The pilot address reference covers villages in Sobang."
+        )
+        findings = assess_ktp_consistency(matching_values)
+        self.consistency_table.setRowCount(len(findings))
+        for row, finding in enumerate(findings):
+            for column, value in enumerate(finding):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.consistency_table.setItem(row, column, item)
+        self.consistency_table.resizeRowsToContents()
 
     def _open_field_details(self, row, _column=0):
         if not 0 <= row < len(FIELDS):
@@ -595,9 +654,11 @@ class CaseReviewDialog(QDialog):
         results = run_models(
             case.image, case.image_sha256, cancel=cancel, progress=progress, pause=pause
         )
+        assessment = assess_local_risk(results, case.image_sha256)
         if not cancel.is_set():
             report = {
                 "timestamp": datetime.now(timezone.utc).isoformat(),
+                "risk_assessment": assessment,
                 "results": [
                     {
                         key: r[key]
@@ -615,9 +676,16 @@ class CaseReviewDialog(QDialog):
                 ],
             }
             self.repository.save_forensics(case, "models", report, results=results, shape=shape)
-        return results
+        return results, assessment
 
-    def _show_models(self, results, *, restored=False):
+    def _show_models(self, results, *, restored=False, assessment=None):
+        if not restored:
+            results, assessment = results
+        source_hash = getattr(self.card.asset, "sha256", None)
+        if restored:
+            assessment = stored_assessment(results, source_hash, assessment)
+        elif not isinstance(assessment, dict):
+            assessment = assess_risk(results, source_hash)
         self.model_table.setRowCount(len(results))
         completed = 0
         for row, result in enumerate(results):
@@ -655,7 +723,7 @@ class CaseReviewDialog(QDialog):
                 else " Saved summary only; run AI models once to generate maps."
             )
         self.model_note.setText(note)
-        self.forensics_view.set_results(self.card.asset, results)
+        self.forensics_view.set_results(self.card.asset, results, assessment=assessment)
         if not restored:
             self.model_progress.update_stage(100, "Model check attempt finished.")
             self.message.setText(f"Model check finished: {completed} of 2 executed.")

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from euroid_forensics.fraud_detection.model_runner import MODELS
+from euroid_forensics.fraud_detection.risk_engine import assess_risk
 from euroid_forensics.fraud_detection.score_summary import summarize_scores
 from euroid_forensics.fraud_detection.visualization import render_map
 from euroid_forensics.ui.image_view import ImageView
@@ -84,7 +85,8 @@ class ForensicsView(QWidget):
             "Maximum of available raw image scores on a 0–100 display scale. Not a combined probability or validated risk score."
         )
         side.addWidget(self.signal_bar)
-        self.risk_note = QLabel("Risk: not calibrated. Manual review required.")
+        self.risk_note = QLabel("Risk: Inconclusive · manual review")
+        self.risk_note.setTextFormat(Qt.TextFormat.PlainText)
         self.risk_note.setWordWrap(True)
         side.addWidget(self.risk_note)
         self.note = QLabel("Run a model to obtain visual evidence.")
@@ -138,7 +140,7 @@ class ForensicsView(QWidget):
             )
         super().resizeEvent(event)
 
-    def set_results(self, asset, results):
+    def set_results(self, asset, results, *, assessment=None):
         self.asset = asset
         summary = summarize_scores(results, getattr(asset, "sha256", None))
         strongest = summary["strongest"]
@@ -150,10 +152,31 @@ class ForensicsView(QWidget):
         )
         self.signal_bar.setVisible(strongest is not None)
         self.signal_bar.setValue(round(strongest * 100) if strongest is not None else 0)
-        self.risk_note.setText(
-            "Risk uncalibrated · manual review"
-            + (" · incomplete evidence" if summary["coverage"] < summary["expected"] else "")
+        risk = (
+            assessment
+            if isinstance(assessment, dict)
+            else assess_risk(results, getattr(asset, "sha256", None))
         )
+        level = risk.get("level", "Inconclusive")
+        score = risk.get("score")
+        label = f"Risk: {level}" + (
+            f" · Fusion index {score * 100:.2f}/100" if isinstance(score, (float, int)) else ""
+        )
+        self.risk_note.setText(
+            label + "\n" + risk.get("reason", "") + "\n" + risk.get("action", "Manual review")
+        )
+        self.risk_note.setToolTip(
+            "Research-only decision support. Never an automatic authenticity or identity decision."
+            + (f"\nProfile SHA-256: {risk['profile_id']}" if risk.get("profile_id") else "")
+        )
+        dark = self.palette().base().color().lightness() < 128
+        colors = {
+            "Low": "#72c8a4" if dark else "#196744",
+            "Medium": "#f4cb75" if dark else "#946200",
+            "High": "#f5a36a" if dark else "#a04a10",
+            "Critical": "#ff9292" if dark else "#a02323",
+        }
+        self.risk_note.setStyleSheet(f"color: {colors[level]};" if level in colors else "")
         self.results = {
             r["model"]: r
             for r in results

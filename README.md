@@ -76,6 +76,16 @@ Choose **Approve**, **Reject**, or
 **Request a new photo**, then save the decision. Rejection and photo requests require a reason. Saved decisions
 remain visible in the queue and when reopening the case.
 
+**Document Consistency** checks whether fields that agree between the form and the
+selected OCR result also agree with the KTP rules or the pilot reference. It checks
+NIK structure, its relationship to the printed birth date and recorded sex, and birth
+and issuance chronology. The rule source is [PP 40/2019, Articles 30–31](https://peraturan.bpk.go.id/Download/99816/PP%20Nomor%2040%20Tahun%202019.pdf#page=26).
+The address lookup covers the villages in Sobang, Lebak, Banten from the
+[2025 Lebak Village Index](https://www.dpmd.lebakkab.go.id/public/unduh/bankdata/1762244295_a7827f00d16ddc32365e.pdf#page=8).
+It reports other locations as outside that reference. The lookup concerns administrative
+geography. Confirmation of NIK issuance or of a person's residence requires authorized
+independent evidence.
+
 This first slice is a local workspace for synthetic cases. It saves submitted
 fields and original image bytes in a separate SQLite file next to the report
 database. Corrected submissions archive the earlier form, image and OCR evidence

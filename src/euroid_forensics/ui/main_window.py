@@ -1,10 +1,11 @@
 """Desktop acquisition and preliminary review workflow."""
 
 import sqlite3
+import sys
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths
+from PySide6.QtCore import QProcess, QStandardPaths
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSplitter,
+    QStyle,
     QTabWidget,
     QTextBrowser,
     QVBoxLayout,
@@ -31,6 +33,7 @@ from euroid_forensics.services import analyze, check_cancelled
 from euroid_forensics.storage.case_repository import CaseRepository
 from euroid_forensics.storage.repository import ReportRepository
 from euroid_forensics.synthetic import demo_assets
+from euroid_forensics.ui.dataset_lab import DatasetLab
 from euroid_forensics.ui.image_view import ImageView
 from euroid_forensics.ui.ktp_intake import KtpIntakeDialog
 from euroid_forensics.ui.report_view import report_html
@@ -85,6 +88,8 @@ class MainWindow(QMainWindow):
         header.addLayout(titles)
         header.addStretch()
         header.addWidget(self.button("KTP-el intake…", self.open_ktp_intake))
+        self.dataset_button = self.button("Dataset Lab", self.open_dataset_lab)
+        header.addWidget(self.dataset_button)
         header.addWidget(QLabel("Appearance"))
         self.theme = QComboBox()
         self.theme.setAccessibleName("Appearance")
@@ -94,6 +99,14 @@ class MainWindow(QMainWindow):
             lambda value: apply_theme(QApplication.instance(), value == "Dark")
         )
         header.addWidget(self.theme)
+        self.restart_button = self.button("Restart", self.restart_application, "Ctrl+Shift+R")
+        self.restart_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload)
+        )
+        self.restart_button.setToolTip(
+            "Restart the application and load the current installed code (Ctrl+Shift+R)"
+        )
+        header.addWidget(self.restart_button)
         layout.addLayout(header)
         notice = QLabel(
             "PRELIMINARY REVIEW ONLY  ·  Image quality observations do not "
@@ -236,6 +249,12 @@ class MainWindow(QMainWindow):
         ):
             control.setEnabled(not busy)
         self.progress.setVisible(busy)
+        self.restart_button.setEnabled(not busy and not self._close_pending)
+        self.dataset_button.setEnabled(not busy)
+
+    def open_dataset_lab(self):
+        if self.worker is None:
+            DatasetLab(self).exec()
 
     def choose_image(self, side):
         if self.worker:
@@ -436,6 +455,52 @@ class MainWindow(QMainWindow):
             dialog.exec()
         finally:
             dialog.deleteLater()
+
+    def _launch_restart(self):
+        """Launch the same installation, database and current appearance without a shell."""
+        args = [] if getattr(sys, "frozen", False) else ["-m", "euroid_forensics"]
+        args.extend(
+            [
+                "--theme",
+                self.theme.currentText().lower(),
+                "--db",
+                str(self.repository.path.resolve()),
+            ]
+        )
+        started, _pid = QProcess.startDetached(sys.executable, args, str(Path.cwd()))
+        return started
+
+    def restart_application(self):
+        if (
+            self.worker is not None
+            or self._close_pending
+            or QApplication.activeModalWidget() is not None
+        ):
+            return
+        answer = QMessageBox.question(
+            self,
+            "Restart application",
+            "Restart and load the current installed code?\n\n"
+            "Saved cases and reports are retained. Unsaved work and the current workspace will be cleared.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.restart_button.setEnabled(False)
+        try:
+            started = self._launch_restart()
+        except (OSError, RuntimeError, ValueError):
+            started = False
+        if not started:
+            self.update_controls()
+            QMessageBox.warning(
+                self,
+                "Restart failed",
+                "The replacement application could not be launched. Your current workspace is still open.",
+            )
+            return
+        self.close()
 
     def closeEvent(self, event):
         if self.worker:

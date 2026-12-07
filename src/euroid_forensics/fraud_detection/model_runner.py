@@ -219,6 +219,16 @@ def _invoke(command, cwd, *, wsl=False, control=None):
     env.setdefault("OMP_NUM_THREADS", "4")
     env.setdefault("MKL_NUM_THREADS", "4")
     if control is not None:
+        threads = control[5]
+        if threads is not None:
+            env["OMP_NUM_THREADS"] = env["MKL_NUM_THREADS"] = str(threads)
+            if wsl:
+                entries = [
+                    entry
+                    for entry in env.get("WSLENV", "").split(":")
+                    if entry and entry.split("/")[0] not in {"OMP_NUM_THREADS", "MKL_NUM_THREADS"}
+                ]
+                env["WSLENV"] = ":".join([*entries, "OMP_NUM_THREADS", "MKL_NUM_THREADS"])
         return _controlled_invoke(command, cwd, env, wsl, control)
     return subprocess.run(
         command,
@@ -233,14 +243,27 @@ def _invoke(command, cwd, *, wsl=False, control=None):
     )
 
 
+def _replace_control_file(source, destination):
+    """Retry transient Windows sharing violations while the supervisor reads."""
+    for attempt in range(25):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 24:
+                raise
+            time.sleep(0.04)
+
+
 def _controlled_invoke(command, cwd, env, wsl, control):
-    cancel, pause, progress, stage = control
+    cancel, pause, progress, stage, timeout, _threads = control
     supervisor = Path(__file__).with_name("process_supervisor.py").resolve()
     with tempfile.TemporaryDirectory(prefix="euroid-control-") as directory:
         folder = Path(directory)
         control_file = folder / "control"
         status_file = folder / "status"
         control_file.write_text("run:0", encoding="ascii")
+        (folder / "timeout").write_text(str(timeout), encoding="ascii")
         if wsl:
             index = command.index("--exec") + 2
             wrapped = [*command[:index], _wsl_path(supervisor), _wsl_path(folder), *command[index:]]
@@ -270,7 +293,7 @@ def _controlled_invoke(command, cwd, env, wsl, control):
                     if requested != last_command or counter % 5 == 0:
                         temporary = folder / "control.next"
                         temporary.write_text(f"{requested}:{counter}", encoding="ascii")
-                        os.replace(temporary, control_file)
+                        _replace_control_file(temporary, control_file)
                         last_command = requested
                     try:
                         status = status_file.read_text(encoding="ascii")
@@ -287,8 +310,10 @@ def _controlled_invoke(command, cwd, env, wsl, control):
                     time.sleep(0.2)
                     counter += 1
                 check_cancelled(cancel)
+                if process.returncode == 124:
+                    raise ValueError(f"Model exceeded {timeout} seconds of active processing.")
                 if process.returncode:
-                    raise subprocess.CalledProcessError(process.returncode, command)
+                    raise ValueError(f"Model process failed (exit code {process.returncode}).")
                 log.seek(0)
                 return subprocess.CompletedProcess(
                     command, 0, stdout=log.read().decode("utf-8", errors="replace")
@@ -297,7 +322,9 @@ def _controlled_invoke(command, cwd, env, wsl, control):
                 if process.poll() is None:
                     # Stop lease renewal and request cancellation before closing the WSL launcher.
                     try:
-                        control_file.write_text("cancel:final", encoding="ascii")
+                        temporary = folder / "control.next"
+                        temporary.write_text("cancel:final", encoding="ascii")
+                        _replace_control_file(temporary, control_file)
                         process.wait(timeout=30)
                     except (OSError, subprocess.TimeoutExpired):
                         process.kill()
@@ -315,11 +342,28 @@ def _pause_between_models(cancel, pause, progress, stage):
     check_cancelled(cancel)
 
 
-def run_models(data, expected_sha256, *, cancel=None, progress=None, pause=None):
+def run_models(
+    data,
+    expected_sha256,
+    *,
+    cancel=None,
+    progress=None,
+    pause=None,
+    active_timeout=300,
+    cpu_threads=None,
+):
     """Run explicitly configured local models on original file bytes.
 
     Maps stay in process memory. Scores are uncalibrated model observations.
     """
+    if type(active_timeout) is not int or not 1 <= active_timeout <= 1800:
+        raise ValueError("Active timeout must be between 1 and 1800 seconds.")
+    if cpu_threads is not None and (
+        type(cpu_threads) is not int or not 1 <= cpu_threads <= (os.cpu_count() or 1)
+    ):
+        raise ValueError("Invalid CPU thread budget.")
+    if pause is None and (active_timeout != 300 or cpu_threads is not None):
+        raise ValueError("Custom active timeout requires supervised execution.")
     if hashlib.sha256(data).hexdigest() != expected_sha256:
         raise ValueError("Original file integrity check failed.")
     with Image.open(io.BytesIO(data)) as image:
@@ -336,6 +380,7 @@ def run_models(data, expected_sha256, *, cancel=None, progress=None, pause=None)
         _pause_between_models(cancel, pause, progress, name)
         if progress:
             progress(10 + index * 45, f"Checking {name} runtime…")
+        started = time.monotonic()
         try:
             cfg = _config(name)
             if cfg is None:
@@ -357,7 +402,11 @@ def run_models(data, expected_sha256, *, cancel=None, progress=None, pause=None)
                 out = temp / "out"
                 out.mkdir()
                 runner = _diffnet if name == "DiffNet" else _trufor
-                control = (cancel, pause, progress, name) if pause is not None else None
+                control = (
+                    (cancel, pause, progress, name, active_timeout, cpu_threads)
+                    if pause is not None
+                    else None
+                )
                 score, localization, confidence = runner(
                     python,
                     root,
@@ -377,6 +426,7 @@ def run_models(data, expected_sha256, *, cancel=None, progress=None, pause=None)
                     "confidence_map": confidence,
                     "checkpoint_sha256": digest,
                     "source_sha256": expected_sha256,
+                    "elapsed_seconds": round(time.monotonic() - started, 2),
                 }
             )
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
@@ -386,7 +436,16 @@ def run_models(data, expected_sha256, *, cancel=None, progress=None, pause=None)
                 if isinstance(exc, ValueError)
                 else "Runtime or output error; inspect authorized deployment logs."
             )
-            results.append({"model": name, "status": "Not completed", "detail": detail})
+            if isinstance(exc, OSError):
+                detail = f"Local runtime I/O error ({type(exc).__name__}; errno={exc.errno}; winerror={getattr(exc, 'winerror', None)})."
+            results.append(
+                {
+                    "model": name,
+                    "status": "Not completed",
+                    "detail": detail,
+                    "elapsed_seconds": round(time.monotonic() - started, 2),
+                }
+            )
     _pause_between_models(cancel, pause, progress, "Finalizing")
     if progress:
         progress(95, "Model review results ready.")

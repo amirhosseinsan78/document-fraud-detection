@@ -8,8 +8,10 @@ from PIL import Image
 from PIL.ExifTags import IFD, Base
 from PySide6.QtCore import Qt, QTimer
 
+from euroid_forensics.domain.ktp_intake import validate_fields
 from euroid_forensics.fraud_detection.signed_provenance import SignatureValidation
 from euroid_forensics.image_processing.loading import MAX_BYTES
+from euroid_forensics.ocr.ktp import compare_fields
 from euroid_forensics.storage.case_repository import (
     APPROVED,
     PHOTO_REQUESTED,
@@ -61,6 +63,7 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
     assert [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())] == [
         "Document Preview",
         "OCR Comparison",
+        "Document Consistency",
         "File checks",
         "AI model results",
     ]
@@ -369,3 +372,48 @@ def test_admin_explains_a_clear_unsigned_photo_using_current_and_saved_results(
         assert annotations["Sharpness"] == "No alert"
         assert annotations["EXIF metadata"] == "Informational"
         assert annotations["Signed provenance (C2PA)"] == "Informational"
+
+
+def test_document_consistency_follows_the_selected_ocr_source(qtbot, saved_case):
+    repo, image, values = saved_case
+    values.update(
+        nik="0000001804200000",
+        birth_date="18-04-2020",
+        gender="Laki-laki",
+        issue_date="19-04-2020",
+        province="Banten",
+        city="Lebak",
+        district="Sobang",
+        village="Hariang",
+    )
+    fields = validate_fields(values, {})
+    readings = {key: [(value, 99)] for key, value in values.items()}
+    comparison = compare_fields(fields, readings)
+    repo.submit(
+        "synthetic-consistency",
+        values,
+        {},
+        image,
+        hashlib.sha256(image).hexdigest(),
+        ocr=comparison,
+    )
+    readings.pop("province")
+    case = repo.load_review("synthetic-consistency")
+    repo.save_admin_ocr(case, compare_fields(fields, readings))
+
+    dialog = CaseReviewDialog(repo, "synthetic-consistency")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.card.asset is not None)
+    dialog.tabs.setCurrentWidget(dialog.consistency_tab)
+    table = dialog.consistency_table
+    [address] = table.findItems("Administrative address", Qt.MatchFlag.MatchExactly)
+    address_row = address.row()
+    assert table.item(address_row, 1).text() == "Needs manual review"
+    assert "Provinsi" in table.item(address_row, 2).text()
+    assert dialog.consistency_note.text().startswith("Admin OCR")
+
+    dialog.result_source.setCurrentIndex(dialog.result_source.findData("submission"))
+    assert table.item(address_row, 1).text() == "Consistent"
+    assert dialog.consistency_note.text().startswith("Submission OCR")
+    assert repo.load_review(case.case_id).status == case.status

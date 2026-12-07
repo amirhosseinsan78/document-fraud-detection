@@ -186,3 +186,71 @@ def test_viewer_bgr_buffer_has_correct_colors_and_owns_pixmap(window, assets):
     gc.collect()
     pixmap_item = window.views["front"].scene().items()[0]
     assert pixmap_item.pixmap().toImage().pixelColor(30, 30).getRgb() == (190, 50, 7, 255)
+
+
+def test_restart_confirm_cancel_failure_and_success(window, monkeypatch):
+    calls = []
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+    monkeypatch.setattr(window, "_launch_restart", lambda: calls.append("launch") or False)
+    window.restart_button.click()
+    assert not calls and window.isVisible()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    window.restart_button.click()
+    assert calls == ["launch"]
+    assert warnings and window.isVisible() and window.restart_button.isEnabled()
+    monkeypatch.setattr(window, "_launch_restart", lambda: calls.append("success") or True)
+    window.restart_button.click()
+    assert calls[-1] == "success" and not window.isVisible()
+
+
+def test_restart_preserves_current_theme_and_database(window, monkeypatch):
+    from euroid_forensics.ui import main_window
+
+    launches = []
+
+    class Process:
+        @staticmethod
+        def startDetached(program, args, cwd):
+            launches.append((program, args, cwd))
+            return True, 42
+
+    monkeypatch.setattr(main_window, "QProcess", Process)
+    window.theme.setCurrentText("Light")
+    assert window._launch_restart()
+    program, args, cwd = launches[0]
+    assert program == main_window.sys.executable
+    assert args == [
+        "-m",
+        "euroid_forensics",
+        "--theme",
+        "light",
+        "--db",
+        str(window.repository.path.resolve()),
+    ]
+    assert cwd == str(main_window.Path.cwd())
+
+
+def test_restart_unavailable_during_work(window, qtbot, monkeypatch):
+    started, release = Event(), Event()
+
+    def job(cancel):
+        started.set()
+        release.wait(5)
+        return None
+
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *args: pytest.fail("Restart must not prompt during processing"),
+    )
+    window.start_worker(job, lambda result: None, "Testing restart guard")
+    try:
+        qtbot.waitUntil(started.is_set)
+        assert not window.restart_button.isEnabled()
+        window.restart_application()
+    finally:
+        release.set()
+    idle(qtbot, window)
+    assert window.restart_button.isEnabled()

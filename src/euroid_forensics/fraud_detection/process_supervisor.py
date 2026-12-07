@@ -15,7 +15,14 @@ from pathlib import Path
 def atomic_text(path, value):
     temp = path.with_suffix(".next")
     temp.write_text(value, encoding="ascii")
-    os.replace(temp, path)
+    for attempt in range(25):
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 24:
+                raise
+            time.sleep(0.04)
 
 
 def _tree(process):
@@ -73,6 +80,10 @@ def supervise(folder, args):
     folder = Path(folder)
     control = folder / "control"
     status = folder / "status"
+    timeout_file = folder / "timeout"
+    timeout = int(timeout_file.read_text(encoding="ascii")) if timeout_file.is_file() else 300
+    if not 1 <= timeout <= 1800:
+        raise ValueError("Invalid active timeout.")
     last = control.read_text(encoding="ascii")
     if last.startswith("cancel:"):
         return 125
@@ -98,7 +109,7 @@ def supervise(folder, args):
             if requested == "cancel" or now - last_update > 20:
                 _kill(process)
                 return 125
-            if active >= 300:
+            if active >= timeout:
                 _kill(process)
                 return 124
             if (requested == "pause") != paused:

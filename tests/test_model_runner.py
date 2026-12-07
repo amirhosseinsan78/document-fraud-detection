@@ -133,3 +133,44 @@ def test_invalid_local_profile_fails_closed():
     models._local_settings_path().write_text('{"TruFor":{"AUTHORIZED":true}}', encoding="utf-8")
     with pytest.raises(ValueError, match="profile is invalid"):
         models._config("TruFor")
+
+
+def test_custom_timeout_requires_supervised_execution():
+    data = _photo()
+    digest = hashlib.sha256(data).hexdigest()
+    for timeout in (0, 1801, True, 1.5):
+        with pytest.raises(ValueError, match="Active timeout"):
+            models.run_models(data, digest, active_timeout=timeout)
+    with pytest.raises(ValueError, match="supervised"):
+        models.run_models(data, digest, active_timeout=1200)
+
+
+def test_control_file_sharing_violation_retries(tmp_path, monkeypatch):
+    source = tmp_path / "control.next"
+    destination = tmp_path / "control"
+    source.write_text("run:1")
+    destination.write_text("run:0")
+    real_replace = models.os.replace
+    calls = []
+
+    def transient_replace(src, dst):
+        calls.append(1)
+        if len(calls) <= 2:
+            exc = PermissionError("synthetic sharing violation")
+            exc.winerror = 32
+            raise exc
+        real_replace(src, dst)
+
+    monkeypatch.setattr(models.os, "replace", transient_replace)
+    models._replace_control_file(source, destination)
+    assert len(calls) == 3
+    assert destination.read_text() == "run:1"
+
+
+def test_control_file_does_not_hide_unrelated_permission_error(tmp_path, monkeypatch):
+    def fail(src, dst):
+        raise PermissionError("synthetic permanent failure")
+
+    monkeypatch.setattr(models.os, "replace", fail)
+    with pytest.raises(PermissionError):
+        models._replace_control_file(tmp_path / "a", tmp_path / "b")

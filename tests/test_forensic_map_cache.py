@@ -86,6 +86,10 @@ def test_saved_maps_reopen_in_admin(qtbot, tmp_path, monkeypatch):
     view.mode.setCurrentIndex(view.mode.findData("overlay"))
     assert view.opacity.isEnabled()
     previous = repo.load_review("test").forensics
+    saved_risk = previous["models"]["risk_assessment"]
+    assert saved_risk["source_sha256"] == sha
+    assert saved_risk["level"] == "Inconclusive"
+    assert "Risk: Inconclusive" in view.risk_note.text()
 
     def cancellable(*args, cancel, progress, pause, **kwargs):
         progress(15, "Running DiffNet…")
