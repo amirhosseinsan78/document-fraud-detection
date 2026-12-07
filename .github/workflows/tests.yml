@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-      - run: python -m pip install -e ".[dev,ocr]"
+      - run: python -m pip install -e ".[dev,ocr,calibration]"
       - name: Prepare the pinned Indonesian OCR model
         shell: pwsh
         run: |
