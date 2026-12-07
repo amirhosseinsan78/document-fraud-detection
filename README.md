@@ -40,6 +40,18 @@ Start with synthetic non-identity samples, or choose a light palette:
 
 The installed GUI entry point is `.\.venv\Scripts\euroid-forensics.exe`. A standalone PyInstaller executable is not delivered in this phase. Tesseract is not needed to run the application. The optional `ocr` extra only installs a future wrapper dependency; it does not activate OCR or install its native engine/models.
 
+## Indonesia KTP-el intake
+
+Choose **KTP-el intake…** in the desktop workspace. Select **Indonesia** and
+**KTP-el WNI**, enter the printed fields, and choose one JPG or PNG from the side
+showing the portrait and NIK. Confirm the side after previewing it. Review the
+form and photo before selecting **Submit case**. The receipt shows the case ID.
+The **Admin queue** tab lists submitted cases with their pending-review status.
+
+This first slice is a local workspace for synthetic cases. It saves submitted
+fields and original image bytes in a separate SQLite file next to the report
+database. OCR, automated side detection and admin decisions are later steps.
+
 ## Review workflow
 
 1. Choose **Open front** and **Open back** to import JPG/JPEG or PNG. One-sided reviews are allowed and explicitly marked incomplete. File size is limited to 25 MiB, dimensions to 24 MP and 12000 pixels per side. Animated images are rejected. EXIF orientation is applied to the displayed pixels; original bytes are unchanged and hashed. Transparent PNGs are composited onto white.

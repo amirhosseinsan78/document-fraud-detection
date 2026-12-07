@@ -3,9 +3,8 @@
 import sqlite3
 from functools import partial
 from pathlib import Path
-from threading import Event
 
-from PySide6.QtCore import QStandardPaths, QThread, Signal
+from PySide6.QtCore import QStandardPaths
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -28,40 +27,15 @@ from PySide6.QtWidgets import (
 
 from euroid_forensics.domain.models import LIMITATIONS
 from euroid_forensics.image_processing.loading import load_image
-from euroid_forensics.services import AnalysisCancelled, analyze, check_cancelled
+from euroid_forensics.services import analyze, check_cancelled
+from euroid_forensics.storage.case_repository import CaseRepository
 from euroid_forensics.storage.repository import ReportRepository
 from euroid_forensics.synthetic import demo_assets
 from euroid_forensics.ui.image_view import ImageView
+from euroid_forensics.ui.ktp_intake import KtpIntakeDialog
 from euroid_forensics.ui.report_view import report_html
 from euroid_forensics.ui.theme import apply_theme
-
-
-class Worker(QThread):
-    succeeded = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, job, parent=None):
-        super().__init__(parent)
-        self.cancel_event = Event()
-        self.job = job
-
-    def run(self):
-        try:
-            check_cancelled(self.cancel_event)
-            result = self.job(self.cancel_event)
-            check_cancelled(self.cancel_event)
-            self.succeeded.emit(result)
-        except AnalysisCancelled:
-            pass
-        except (ValueError, OSError) as exc:
-            # Avoid exposing local paths from OS errors.
-            self.failed.emit(
-                str(exc)
-                if isinstance(exc, ValueError)
-                else "Could not read the image. Check file access and try again."
-            )
-        except Exception:
-            self.failed.emit("Processing failed. Try a different image or a smaller file.")
+from euroid_forensics.ui.worker import Worker
 
 
 def load_job(path, cancel):
@@ -109,6 +83,7 @@ class MainWindow(QMainWindow):
         titles.addWidget(title)
         header.addLayout(titles)
         header.addStretch()
+        header.addWidget(self.button("KTP-el intake…", self.open_ktp_intake))
         header.addWidget(QLabel("Appearance"))
         self.theme = QComboBox()
         self.theme.setAccessibleName("Appearance")
@@ -452,6 +427,15 @@ class MainWindow(QMainWindow):
         if reports:
             entries.setCurrentRow(0)
         dialog.exec()
+
+    def open_ktp_intake(self):
+        path = self.repository.path
+        cases_path = path.with_suffix(".cases.sqlite3")
+        dialog = KtpIntakeDialog(CaseRepository(cases_path), self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def closeEvent(self, event):
         if self.worker:

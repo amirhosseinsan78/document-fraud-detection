@@ -83,9 +83,12 @@ def decode_image(data: bytes, filename: str) -> ImageAsset:
     return ImageAsset(Path(filename).name, hashlib.sha256(data).hexdigest(), bgr)
 
 
-def load_image(path: Path) -> ImageAsset:
+def read_image_bytes(path: Path) -> bytes:
     if path.stat().st_size > MAX_BYTES:
         raise ValueError("Image exceeds the 25 MiB file limit.")
     with path.open("rb") as stream:
-        data = stream.read(MAX_BYTES + 1)
-    return decode_image(data, path.name)
+        return stream.read(MAX_BYTES + 1)
+
+
+def load_image(path: Path) -> ImageAsset:
+    return decode_image(read_image_bytes(path), path.name)

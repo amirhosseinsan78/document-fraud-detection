@@ -1,0 +1,34 @@
+"""Qt worker for the desktop application's bounded operations."""
+
+from threading import Event
+
+from PySide6.QtCore import QThread, Signal
+
+from euroid_forensics.services import AnalysisCancelled, check_cancelled
+
+
+class Worker(QThread):
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, job, parent=None):
+        super().__init__(parent)
+        self.cancel_event = Event()
+        self.job = job
+
+    def run(self):
+        try:
+            check_cancelled(self.cancel_event)
+            result = self.job(self.cancel_event)
+            check_cancelled(self.cancel_event)
+            self.succeeded.emit(result)
+        except AnalysisCancelled:
+            pass
+        except (ValueError, OSError) as exc:
+            self.failed.emit(
+                str(exc)
+                if isinstance(exc, ValueError)
+                else "Could not read the image. Check file access and try again."
+            )
+        except Exception:
+            self.failed.emit("Processing failed. Try a different image or a smaller file.")
