@@ -2,6 +2,11 @@
 
 import hashlib
 
+from euroid_forensics.fraud_detection.signed_provenance import (
+    C2PA_CHECK,
+    NOT_VERIFIED,
+    validate_signed_provenance,
+)
 from euroid_forensics.image_processing.loading import (
     MAX_BYTES,
     ImageAsset,
@@ -11,7 +16,7 @@ from euroid_forensics.image_processing.loading import (
 from euroid_forensics.image_processing.metadata import metadata_checks
 from euroid_forensics.image_processing.quality import assess_quality
 
-FILE_CHECK_VERSION = 4
+FILE_CHECK_VERSION = 5
 PHOTO_QUALITY_RETAKE = "Consider retake"
 
 
@@ -48,6 +53,7 @@ def inspect_file(
         return report
     try:
         with open_supported_image(data) as image:
+            mime_type = "image/jpeg" if image.format == "JPEG" else "image/png"
             checks.append(
                 ("File format", "Observed", f"{image.format} · {image.width} × {image.height} px")
             )
@@ -59,10 +65,11 @@ def inspect_file(
         checks.append(("File structure", "Readable", "Container verified and all pixels decoded."))
     except ValueError as exc:
         checks.append(("File structure", "Review", str(exc)))
+        checks.append((C2PA_CHECK, NOT_VERIFIED, "The stored image failed file validation."))
     else:
         if asset is not None and asset.sha256 == digest:
             checks.extend(_photo_quality_checks(asset))
-    checks.append(("Signed provenance (C2PA)", "Not run", "No configured signature verifier."))
+        checks.append(validate_signed_provenance(data, mime_type))
     return report
 
 

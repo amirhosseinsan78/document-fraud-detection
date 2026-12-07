@@ -80,7 +80,10 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
     assert not dialog.forensics_table.findItems(
         "Learned tamper localization", Qt.MatchFlag.MatchExactly
     )
-    assert dialog.forensics_table.item(dialog.forensics_table.rowCount() - 1, 1).text() == "Not run"
+    [signature] = dialog.forensics_table.findItems(
+        "Signed provenance (C2PA)", Qt.MatchFlag.MatchExactly
+    )
+    assert dialog.forensics_table.item(signature.row(), 1).text() == "Unsigned"
     assert repo.load_review("legacy-case").image == image
     assert not dialog.ocr_button.isVisible()
     assert not dialog.result_source.isVisible()
@@ -221,14 +224,14 @@ def test_admin_can_inspect_saved_photo_even_when_preview_is_unavailable(
     )
 
 
-def test_admin_can_refresh_a_report_saved_before_metadata_checks(qtbot, saved_case):
+def test_admin_can_refresh_a_report_saved_before_c2pa_checks(qtbot, saved_case):
     repo, _, _ = saved_case
     case = repo.load_review("legacy-case")
     repo.save_forensics(
         case,
         "file",
         {
-            "version": 3,
+            "version": 4,
             "checks": [
                 ("File structure", "Readable", "Old container-only evidence."),
                 ("Learned tamper localization", "Not run", "No model configured."),
@@ -246,6 +249,10 @@ def test_admin_can_refresh_a_report_saved_before_metadata_checks(qtbot, saved_ca
     assert "Rerun" not in dialog.file_note.text()
     assert any(
         name == "Capture time" and status == "Not available"
+        for name, status, _ in repo.load_review("legacy-case").forensics["file"]["checks"]
+    )
+    assert any(
+        name == "Signed provenance (C2PA)" and status == "Unsigned"
         for name, status, _ in repo.load_review("legacy-case").forensics["file"]["checks"]
     )
 

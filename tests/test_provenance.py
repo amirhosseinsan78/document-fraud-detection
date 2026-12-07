@@ -27,7 +27,7 @@ def test_local_file_observations_never_assert_authenticity(format):
     assert checks["Stored file integrity"] == "Consistent"
     assert checks["File structure"] == "Readable"
     assert "Learned tamper localization" not in checks
-    assert checks["Signed provenance (C2PA)"] == "Not run"
+    assert checks["Signed provenance (C2PA)"] == "Unsigned"
     for name in ("EXIF metadata", "Image orientation", "Capture time", "Software metadata"):
         assert checks[name] == "Not available"
     assert "Review" not in checks.values()

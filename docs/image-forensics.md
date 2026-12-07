@@ -7,7 +7,7 @@ SHA-256. A matching file is checked for JPEG or PNG format, supported dimensions
 count, full pixel decoding, container integrity, and metadata presence. The admin sees the
 failure reason in the case even when the preview is unavailable. Running the checks saves
 the report locally for the current case revision. Older reports can be rerun with the full
-validation. Missing metadata is an observation. The signature verifier is marked Not run.
+validation. Missing metadata is an observation.
 Local model analysis has its own **AI model results** tab with model controls, progress
 and visualization maps.
 
@@ -22,6 +22,21 @@ when available, and the software label from EXIF or PNG. Missing or unreadable v
 reported as observations. Capture time comes from `DateTimeOriginal`, with no time zone
 inferred from the workstation or file dates. The report displays these selected fields
 without including EXIF GPS coordinates or camera serial numbers.
+
+### C2PA signature verification
+
+**Signed provenance (C2PA)** validates the embedded active manifest and its binding to
+the original stored JPEG or PNG using the C2PA Python SDK. The report distinguishes
+**Unsigned**, **Valid signature**, **Signer untrusted**, and **Invalid signature**.
+It shows **Not verified** when the verifier cannot complete the check, including for a
+manifest available only remotely. A result concerns the photo's signed provenance.
+The admin decides whether to approve a case.
+
+The app ships the official [C2PA claim-signing and timestamp trust lists](https://github.com/c2pa-org/conformance-public/tree/f4ee91501001285083b3fdded4cc1785c134a954/trust-list)
+as local PEM snapshots. C2PA checks use the two trust lists for their respective roles.
+Remote manifest and OCSP fetching are disabled. Updating the SDK or the trust lists
+requires updating the local installation. Rerun **Run local file checks** on an older
+report to verify the same stored photo with C2PA.
 
 ## Candidate tools
 
@@ -38,7 +53,7 @@ without including EXIF GPS coordinates or camera serial numbers.
 
 Evaluate licensed models in isolated local environments on authorized synthetic or explicitly consented datasets, with held-out evaluation by document family and capture source. Measure false positives, false negatives, localization quality, uncertainty, runtime and peak memory; do not infer KTP accuracy from published aggregate metrics. Retain model/version and source hash in the eventual audit record, and keep automated observations separate from manual decision. Model evidence must not trigger automatic approval or rejection. Validate signed provenance with a supported C2PA verifier and trust policy before describing a signature as verified. Checkpoint provenance, license, and integrity must be reviewed before execution. Do not upload identification documents to third-party demos.
 
-Observed connected workstation: GTX 1060 6 GiB; PyTorch and C2PA verifier not installed in main environment. No learned model has been installed or tested in this iteration. Start with isolated evaluation rather than modifying OCR dependencies.
+Observed connected workstation: GTX 1060 6 GiB. Initial learned-model evaluation used isolated environments.
 
 ## Implementation update
 
