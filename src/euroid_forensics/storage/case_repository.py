@@ -36,6 +36,7 @@ class CaseReview:
     ocr: dict
     admin_ocr: dict | None
     forensics: dict | None = None
+    image_size: int | None = None
 
 
 @dataclass(frozen=True)
@@ -209,7 +210,8 @@ class CaseRepository:
                 "CASE WHEN typeof(c.form_json) = 'text' "
                 "AND length(CAST(c.form_json AS BLOB)) <= 65536 THEN c.form_json END, "
                 "CASE WHEN typeof(c.image) = 'blob' AND length(c.image) <= ? THEN c.image END, "
-                "c.image_sha256, d.reason, d.decided_at, c.revision, c.ocr_json, a.ocr_json "
+                "c.image_sha256, d.reason, d.decided_at, c.revision, c.ocr_json, a.ocr_json, "
+                "CASE WHEN typeof(c.image) = 'blob' THEN length(c.image) END "
                 "FROM ktp_cases c LEFT JOIN ktp_decisions d ON d.case_id = c.id "
                 "LEFT JOIN ktp_admin_ocr a ON a.case_id = c.id AND a.revision = c.revision "
                 "WHERE c.id = ?",
@@ -235,10 +237,11 @@ class CaseRepository:
         return CaseReview(
             *row[:4],
             fields,
-            *row[5:-2],
-            _read_ocr(row[-2]),
-            _read_ocr(row[-1]) if row[-1] is not None else None,
+            *row[5:10],
+            _read_ocr(row[10]),
+            _read_ocr(row[11]) if row[11] is not None else None,
             {kind: _read_forensics(raw) for kind, raw in forensic_rows},
+            image_size=row[12],
         )
 
     def save_admin_ocr(self, case: CaseReview, result: dict) -> None:

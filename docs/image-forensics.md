@@ -2,7 +2,14 @@
 
 ## Scope and current implementation
 
-The KTP admin **File checks** tab runs local, preliminary observations on the exact uploaded bytes: SHA-256 integrity relative to the upload snapshot, format, decoder verification, and metadata presence. The report is saved locally for the current case revision. Missing metadata is an unverified observation. The signature verifier is marked Not run. Local model analysis has its own **AI model results** tab with model controls, progress and visualization maps.
+The KTP admin **File checks** tab compares the stored file with its upload snapshot using
+SHA-256. A matching file is checked for JPEG or PNG format, supported dimensions and frame
+count, full pixel decoding, container integrity, and metadata presence. The admin sees the
+failure reason in the case even when the preview is unavailable. Running the checks saves
+the report locally for the current case revision. Older reports can be rerun with the full
+validation. Missing metadata is an observation. The signature verifier is marked Not run.
+Local model analysis has its own **AI model results** tab with model controls, progress
+and visualization maps.
 
 ## Candidate tools
 

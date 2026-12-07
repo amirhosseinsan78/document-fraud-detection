@@ -27,8 +27,8 @@ from PySide6.QtWidgets import (
 
 from euroid_forensics.domain.ktp_intake import FIELDS
 from euroid_forensics.fraud_detection.model_runner import run_models
-from euroid_forensics.fraud_detection.provenance import inspect_file
-from euroid_forensics.image_processing.loading import decode_image
+from euroid_forensics.fraud_detection.provenance import FILE_CHECK_VERSION, inspect_file
+from euroid_forensics.image_processing.loading import decode_image, verify_image_container
 from euroid_forensics.ocr.ktp import (
     FORMAT_MATCH,
     MATCH,
@@ -65,6 +65,7 @@ class CaseReviewDialog(QDialog):
         self.repository = repository
         self.case_id = case_id
         self.case = None
+        self.file_case = None
         self.worker = None
         self.comparison = {}
         self.admin_result = None
@@ -306,24 +307,29 @@ class CaseReviewDialog(QDialog):
         except (sqlite3.Error, OSError) as exc:
             raise ValueError("Could not open the case. Return to the queue and retry.") from exc
         asset = None
+        file_issue = None
         if case.image:
             try:
                 loaded = decode_image(case.image, "ktp-el.jpg")
                 if loaded.sha256 == case.image_sha256:
+                    verify_image_container(case.image)
                     asset = loaded
             except ValueError:
                 pass
+        if asset is None:
+            file_issue = inspect_file(case.image, case.image_sha256, stored_size=case.image_size)
         if asset is not None and case.forensics:
             report = case.forensics.get("models", {})
             if isinstance(report.get("results"), list):
                 self.repository.restore_model_maps(
                     case, report["results"], (asset.height, asset.width)
                 )
-        return case, asset
+        return case, asset, file_issue
 
     def _show_case(self, result):
-        case, asset = result
+        case, asset, file_issue = result
         self.case = case if asset is not None else None
+        self.file_case = case
         self.case_header.setText(f"{case.profile} · {case.status}\nCase ID: {case.case_id}")
         self.form.setRowCount(len(FIELDS))
         for row, field in enumerate(FIELDS):
@@ -350,8 +356,13 @@ class CaseReviewDialog(QDialog):
         if asset is None:
             self.card.scene().clear()
             self.card.scene().addText("Saved photo unavailable")
-            self.details.setText("The stored photo could not be verified or displayed.")
+            reason = next(
+                (evidence for _, status, evidence in file_issue["checks"] if status == "Review"),
+                "The stored photo could not be displayed.",
+            )
+            self.details.setText(reason)
             self.details.show()
+            self._show_file_checks(file_issue)
         else:
             self.card.set_asset(asset)
         self.forensics_view.set_results(asset, [])
@@ -633,11 +644,11 @@ class CaseReviewDialog(QDialog):
             self.message.setText(f"Model check finished: {completed} of 2 executed.")
 
     def _check_file(self):
-        if self.case is not None and self.worker is None:
-            self._run(partial(self._inspect_file, self.case), self._show_file_checks)
+        if self.file_case is not None and self.worker is None:
+            self._run(partial(self._inspect_file, self.file_case), self._show_file_checks)
 
     def _inspect_file(self, case, cancel):
-        result = inspect_file(case.image, case.image_sha256)
+        result = inspect_file(case.image, case.image_sha256, stored_size=case.image_size)
         if not cancel.is_set():
             self.repository.save_forensics(
                 case,
@@ -658,8 +669,12 @@ class CaseReviewDialog(QDialog):
                 self.forensics_table.setItem(row, col, QTableWidgetItem(value))
         self.forensics_table.resizeRowsToContents()
         note = "Inconclusive · file checks only. Not an authenticity decision."
+        if any(status == "Review" for _, status, _ in checks):
+            note = "File issue found · see the checks below. Not an authenticity decision."
         if restored:
             note += " Saved report."
+            if result.get("version") != FILE_CHECK_VERSION:
+                note += " Rerun for full file validation."
         else:
             self.message.setText("Local file checks complete.")
         self.file_note.setText(note)
@@ -798,7 +813,7 @@ class CaseReviewDialog(QDialog):
     def _update_controls(self):
         self.ocr_button.setEnabled(self.worker is None and self.case is not None)
         self.preview_ocr.setEnabled(self.worker is None and self.case is not None)
-        self.forensics_button.setEnabled(self.worker is None and self.case is not None)
+        self.forensics_button.setEnabled(self.worker is None and self.file_case is not None)
         self.model_button.setEnabled(self.worker is None and self.case is not None)
         active = self.worker is None and self.actions.count() > 1
         self.actions.setEnabled(active)

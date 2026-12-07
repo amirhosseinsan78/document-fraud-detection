@@ -7,6 +7,7 @@ import pytest
 from PIL import Image
 from PySide6.QtCore import Qt, QTimer
 
+from euroid_forensics.image_processing.loading import MAX_BYTES
 from euroid_forensics.storage.case_repository import (
     APPROVED,
     PHOTO_REQUESTED,
@@ -17,12 +18,9 @@ from euroid_forensics.ui.ktp_admin import CaseReviewDialog
 from euroid_forensics.ui.ktp_intake import KtpIntakeDialog
 
 
-@pytest.mark.parametrize("decision", [APPROVED, REJECTED, PHOTO_REQUESTED])
-def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
-    qtbot, tmp_path, decision, monkeypatch
-):
-    path = tmp_path / "cases.sqlite3"
-    repo = CaseRepository(path)
+@pytest.fixture
+def saved_case(tmp_path):
+    repo = CaseRepository(tmp_path / "cases.sqlite3")
     photo = io.BytesIO()
     Image.new("RGB", (180, 100), "blue").save(photo, format="JPEG")
     image = photo.getvalue()
@@ -41,7 +39,15 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
         "rw": "002",
     }
     repo.submit("legacy-case", values, {}, image, hashlib.sha256(image).hexdigest())
-    with closing(sqlite3.connect(path)) as conn, conn:
+    return repo, image, values
+
+
+@pytest.mark.parametrize("decision", [APPROVED, REJECTED, PHOTO_REQUESTED])
+def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
+    qtbot, saved_case, decision, monkeypatch
+):
+    repo, image, values = saved_case
+    with closing(sqlite3.connect(repo.path)) as conn, conn:
         conn.execute("DROP TABLE ktp_decisions")
         conn.execute("PRAGMA user_version = 1")
 
@@ -111,7 +117,7 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
     qtbot.mouseClick(dialog.save, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: dialog.worker is None and decision in dialog.case_header.text())
     assert not dialog.save.isEnabled()
-    result = CaseRepository(path).load_review("legacy-case")
+    result = CaseRepository(repo.path).load_review("legacy-case")
     assert result.image == image
     assert result.status == decision
     assert result.reason == "Synthetic review reason"
@@ -148,3 +154,84 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
     assert case_id == "legacy-case"
     assert "Synthetic review reason" in details
     assert not can_save
+
+
+@pytest.mark.parametrize(
+    "failure, check, reason",
+    [
+        ("hash", "Stored file integrity", "SHA-256 differs"),
+        ("truncated", "File structure", "corrupt or incomplete"),
+        ("empty", "Stored photo", "missing or empty"),
+        ("oversize", "File size", "exceeds the 25 MiB file limit"),
+    ],
+)
+def test_admin_can_inspect_saved_photo_even_when_preview_is_unavailable(
+    qtbot, saved_case, failure, check, reason
+):
+    repo, image, _ = saved_case
+    with closing(sqlite3.connect(repo.path)) as conn, conn:
+        if failure == "oversize":
+            conn.execute("UPDATE ktp_cases SET image = zeroblob(?)", (MAX_BYTES + 1,))
+        else:
+            data = b"" if failure == "empty" else image[:-16]
+            if failure == "hash":
+                data = image + b"changed"
+                conn.execute("UPDATE ktp_cases SET image = ?", (data,))
+            else:
+                conn.execute(
+                    "UPDATE ktp_cases SET image = ?, image_sha256 = ?",
+                    (data, hashlib.sha256(data).hexdigest()),
+                )
+
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 0)
+    assert dialog.card.asset is None
+    assert reason in dialog.details.text()
+    assert dialog.actions.findData(APPROVED) == -1
+    assert dialog.actions.findData(PHOTO_REQUESTED) >= 0
+    assert not dialog.ocr_button.isEnabled()
+    assert not dialog.model_button.isEnabled()
+    dialog.tabs.setCurrentWidget(dialog.file_tab)
+    assert dialog.forensics_button.isEnabled()
+    matches = dialog.forensics_table.findItems(check, Qt.MatchFlag.MatchExactly)
+    assert len(matches) == 1
+    assert dialog.forensics_table.item(matches[0].row(), 1).text() == "Review"
+    assert reason in dialog.forensics_table.item(matches[0].row(), 2).text()
+
+    qtbot.mouseClick(dialog.forensics_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    case = repo.load_review("legacy-case")
+    assert any(
+        name == check and status == "Review" and reason in evidence
+        for name, status, evidence in case.forensics["file"]["checks"]
+    )
+
+
+def test_admin_can_refresh_a_report_saved_before_full_file_validation(qtbot, saved_case):
+    repo, _, _ = saved_case
+    case = repo.load_review("legacy-case")
+    repo.save_forensics(
+        case,
+        "file",
+        {
+            "checks": [
+                ("File structure", "Readable", "Old container-only evidence."),
+                ("Learned tamper localization", "Not run", "No model configured."),
+            ]
+        },
+    )
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() == 1)
+    assert "Rerun for full file validation" in dialog.file_note.text()
+    dialog.tabs.setCurrentWidget(dialog.file_tab)
+    qtbot.mouseClick(dialog.forensics_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 1)
+    assert "Rerun" not in dialog.file_note.text()
+    assert any(
+        "all pixels decoded" in evidence
+        for _, _, evidence in repo.load_review("legacy-case").forensics["file"]["checks"]
+    )
