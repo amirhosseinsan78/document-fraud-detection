@@ -18,7 +18,9 @@ from euroid_forensics.ui.ktp_intake import KtpIntakeDialog
 
 
 @pytest.mark.parametrize("decision", [APPROVED, REJECTED, PHOTO_REQUESTED])
-def test_review_legacy_case_shows_photo_and_form_and_persists_decision(qtbot, tmp_path, decision):
+def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
+    qtbot, tmp_path, decision, monkeypatch
+):
     path = tmp_path / "cases.sqlite3"
     repo = CaseRepository(path)
     photo = io.BytesIO()
@@ -48,13 +50,31 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(qtbot, tm
     dialog.show()
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.card.asset is not None)
     assert dialog.card.asset.width == 180
-    assert dialog.tabs.count() == 2
+    assert dialog.tabs.count() == 3
+    assert dialog.tabs.tabText(2) == "Image Forensics"
     assert dialog.tabs.tabText(1) == "OCR Comparison"
     assert dialog.form.columnCount() == 6
     assert dialog.form.horizontalHeaderItem(4).text() == "OCR Confidence"
     assert dialog.form.horizontalHeaderItem(5).text() == "Field score"
-    dialog.tabs.setCurrentWidget(dialog.form)
+    dialog.tabs.setCurrentWidget(dialog.forensics_page)
+    qtbot.mouseClick(dialog.forensics_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 0)
+    assert "Inconclusive" in dialog.forensics_note.text()
+    assert dialog.forensics_table.item(0, 1).text() == "Consistent"
+    assert dialog.forensics_table.item(dialog.forensics_table.rowCount() - 1, 1).text() == "Not run"
+    assert repo.load_review("legacy-case").image == image
+    assert not dialog.ocr_button.isVisible()
+    assert not dialog.result_source.isVisible()
+    monkeypatch.setattr("euroid_forensics.fraud_detection.model_runner._config", lambda _: None)
+    qtbot.mouseClick(dialog.model_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.model_table.rowCount() == 2)
+    assert dialog.model_table.item(0, 1).text() == "Not configured"
+    assert "0 of 2 models executed" in dialog.forensics_note.text()
+    assert dialog.forensics_table.item(0, 1).text() == "Consistent"
+    dialog.tabs.setCurrentWidget(dialog.ocr_page)
     assert dialog.form.isVisible()
+    assert dialog.ocr_button.isVisible()
+    assert not dialog.model_button.isVisible()
     assert dialog.form.item(0, 1).text() == values["nik"]
     assert dialog.form.item(1, 1).text() == values["name"]
     dialog.actions.setCurrentIndex(dialog.actions.findData(decision))

@@ -1,0 +1,295 @@
+"""Optional upstream model adapters. No model weights or third-party code bundled."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path, PureWindowsPath
+
+import numpy as np
+from PIL import Image
+
+MODELS = ("DiffNet", "TruFor")
+_RUNTIME_KEYS = frozenset(
+    {
+        "PYTHON",
+        "ROOT",
+        "WEIGHTS",
+        "SHA256",
+        "AUTHORIZED",
+        "DEVICE",
+        "INPUT_SIZE",
+        "WSL_DISTRO",
+        "WSL_PYTHON",
+        "GPU",
+    }
+)
+
+
+def _local_settings_path():
+    root = os.environ.get("LOCALAPPDATA")
+    if root:
+        return Path(root) / "EuroID Forensics" / "model-runtime.json"
+    return Path.home() / ".config" / "euroid-forensics" / "model-runtime.json"
+
+
+def _model_settings(name):
+    """Explicit environment settings take precedence over this user's local profile."""
+    prefix = "EUROID_" + name.upper() + "_"
+    explicit = {
+        key: os.environ[prefix + key] for key in _RUNTIME_KEYS if prefix + key in os.environ
+    }
+    if explicit:
+        return explicit
+    path = _local_settings_path()
+    if not path.exists():
+        return {}
+    try:
+        if path.stat().st_size > 32768:
+            raise ValueError("Runtime profile is too large.")
+        profile = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(profile, dict):
+            raise ValueError("Runtime profile must be an object.")
+        settings = profile.get(name, {})
+        if not isinstance(settings, dict) or any(
+            key not in _RUNTIME_KEYS or not isinstance(value, str)
+            for key, value in settings.items()
+        ):
+            raise ValueError("Invalid model runtime profile.")
+        return settings
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ValueError(
+            "Local model runtime profile is invalid; review administrator settings."
+        ) from exc
+
+
+def _sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _config(name):
+    settings = _model_settings(name)
+    values = [settings.get(key) for key in ("PYTHON", "ROOT", "WEIGHTS", "SHA256")]
+    if not all(values):
+        return None
+    python, root, weights = (Path(value).resolve() for value in values[:3])
+    if not (python.is_file() and root.is_dir() and weights.is_file()):
+        raise ValueError("Configured runtime, source or weights are missing.")
+    digest = values[3].lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", digest) or _sha256(weights) != digest:
+        raise ValueError("Checkpoint SHA-256 is missing or does not match.")
+    if settings.get("AUTHORIZED") != "1":
+        raise ValueError("Model and checkpoint usage rights have not been confirmed.")
+    if name == "DiffNet" and weights.suffix != ".safetensors":
+        raise ValueError("DiffNet requires a reviewed safetensors checkpoint.")
+    return python, root, weights, digest
+
+
+def _validate_map(value, shape):
+    value = np.asarray(value)
+    if value.shape != shape or not np.issubdtype(value.dtype, np.number):
+        raise ValueError("Model output does not match original image dimensions.")
+    if not np.isfinite(value).all() or np.min(value) < 0 or np.max(value) > 1:
+        raise ValueError("Model returned an invalid map.")
+    return value.astype(np.float32)
+
+
+def _score(value):
+    value = float(value)
+    if not np.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError("Invalid model score.")
+    return value
+
+
+def _wsl_path(path):
+    """Translate only absolute local drive paths; do not invoke a shell."""
+    value = PureWindowsPath(path)
+    if not value.is_absolute() or not re.fullmatch(r"[A-Za-z]:", value.drive):
+        raise ValueError("WSL runtime requires an absolute local drive path.")
+    return "/mnt/" + value.drive[0].lower() + "/" + "/".join(value.parts[1:])
+
+
+def _diffnet(python, root, weights, source, out, shape):
+    script = root / "training" / "infer.py"
+    settings = _model_settings("DiffNet")
+    size = settings.get("INPUT_SIZE", "1536")
+    if size not in {"512", "768", "1536"}:
+        raise ValueError("Unsupported checkpoint input size.")
+    device = settings.get("DEVICE", "cuda")
+    if not re.fullmatch(r"cpu|cuda(?::[0-9]+)?", device):
+        raise ValueError("Invalid device.")
+    command = [
+        str(python),
+        str(script),
+        "--weights",
+        str(weights),
+        "--input",
+        str(source),
+        "--output-dir",
+        str(out),
+        "--input-size",
+        size,
+        "--device",
+        device,
+    ]
+    distro = settings.get("WSL_DISTRO")
+    if distro:
+        linux_python = settings.get("WSL_PYTHON", "")
+        if python.name.lower() != "wsl.exe" or not linux_python.startswith("/"):
+            raise ValueError("WSL runtime requires wsl.exe and an absolute Linux interpreter path.")
+        if not script.is_file():
+            raise ValueError("Upstream inference entrypoint not found.")
+        command = [
+            str(python),
+            "--distribution",
+            distro,
+            "--cd",
+            _wsl_path(script.parent),
+            "--exec",
+            linux_python,
+            _wsl_path(script),
+            "--weights",
+            _wsl_path(weights),
+            "--input",
+            _wsl_path(source),
+            "--output-dir",
+            _wsl_path(out),
+            "--input-size",
+            size,
+            "--device",
+            device,
+        ]
+        run = _invoke(command, script.parent, wsl=True)
+    else:
+        run = _invoke(command, script.parent)
+    match = re.search(r"\bimage_prob=([0-9.]+)", run.stdout)
+    if not match:
+        raise ValueError("DiffNet did not report an image score.")
+    with Image.open(out / "source_prob.png") as image:
+        if image.mode != "L" or image.size != (shape[1], shape[0]):
+            raise ValueError("Unexpected DiffNet probability image.")
+        localization = _validate_map(np.asarray(image, dtype=np.float32) / 255, shape)
+    return _score(match.group(1)), localization, None
+
+
+def _trufor(python, root, weights, source, out, shape):
+    script = root / "TruFor_train_test" / "test.py"
+    target = out / "result.npz"
+    gpu = _model_settings("TruFor").get("GPU", "0")
+    if not re.fullmatch(r"-1|[0-9]+", gpu):
+        raise ValueError("Invalid TruFor GPU setting.")
+    command = [
+        str(python),
+        str(script),
+        "-g",
+        gpu,
+        "-in",
+        str(source),
+        "-out",
+        str(target),
+        "-exp",
+        "trufor_ph3",
+        "TEST.MODEL_FILE",
+        str(weights),
+    ]
+    _invoke(command, script.parent)
+    if target.stat().st_size > 250_000_000:
+        raise ValueError("Model output exceeds size limit.")
+    with np.load(target, allow_pickle=False) as result:
+        localization = _validate_map(result["map"], shape)
+        confidence = _validate_map(result["conf"], shape)
+        score = _score(result["score"].item())
+    return score, localization, confidence
+
+
+def _invoke(command, cwd, *, wsl=False):
+    if not wsl and not Path(command[1]).is_file():
+        raise ValueError("Upstream inference entrypoint not found.")
+    env = dict(os.environ)
+    env["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
+    env.setdefault("OMP_NUM_THREADS", "4")
+    env.setdefault("MKL_NUM_THREADS", "4")
+    return subprocess.run(
+        command,
+        env=env,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=300,
+        check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def run_models(data, expected_sha256, *, cancel=None, progress=None):
+    """Run explicitly configured local models on original file bytes.
+
+    Maps stay in process memory. Scores are uncalibrated model observations.
+    """
+    if hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise ValueError("Original file integrity check failed.")
+    with Image.open(io.BytesIO(data)) as image:
+        if image.format not in {"JPEG", "PNG"} or image.width * image.height > 24_000_000:
+            raise ValueError("Unsupported image format or dimensions.")
+        if image.getexif().get(274, 1) != 1:
+            raise ValueError("Nonstandard EXIF orientation requires independent review.")
+        shape = (image.height, image.width)
+        extension = ".jpg" if image.format == "JPEG" else ".png"
+    results = []
+    for index, name in enumerate(MODELS):
+        if cancel is not None and cancel.is_set():
+            break
+        if progress:
+            progress(10 + index * 45, f"Checking {name} runtime…")
+        try:
+            cfg = _config(name)
+            if cfg is None:
+                results.append(
+                    {
+                        "model": name,
+                        "status": "Not configured",
+                        "detail": "Install an authorized runtime and verified checkpoint.",
+                    }
+                )
+                continue
+            python, root, weights, digest = cfg
+            if progress:
+                progress(15 + index * 45, f"Running {name}…")
+            with tempfile.TemporaryDirectory(prefix="euroid-model-") as directory:
+                temp = Path(directory)
+                source = temp / ("source" + extension)
+                source.write_bytes(data)
+                out = temp / "out"
+                out.mkdir()
+                runner = _diffnet if name == "DiffNet" else _trufor
+                score, localization, confidence = runner(python, root, weights, source, out, shape)
+            results.append(
+                {
+                    "model": name,
+                    "status": "Experimental result",
+                    "detail": "Uncalibrated model output; not an authenticity decision.",
+                    "score": score,
+                    "localization": localization,
+                    "confidence_map": confidence,
+                    "checkpoint_sha256": digest,
+                    "source_sha256": expected_sha256,
+                }
+            )
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            # Never include subprocess logs or personal file contents in the UI.
+            detail = (
+                str(exc)
+                if isinstance(exc, ValueError)
+                else "Runtime or output error; inspect authorized deployment logs."
+            )
+            results.append({"model": name, "status": "Not completed", "detail": detail})
+    if progress:
+        progress(95, "Model review results ready.")
+    return results
