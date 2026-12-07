@@ -1,5 +1,9 @@
 # تشخیص جعل مدارک
 
+![Document Fraud Detection — synthetic product concept](docs/assets/project-banner.svg)
+
+*Illustrative product concept using synthetic data; model signals are experimental, not calibrated authenticity decisions.*
+
 هدف این ابزار دسکتاپ، بررسی نشانه‌های جعل در انواع مدارک و دستکاری در عکس‌های مستقل است. اولویت با پاسپورت، کارت هویت، گواهینامه و مجوز اقامت است. قواعد بررسی هر مدرک به کشور صادرکننده و نسخهٔ آن وابسته‌اند. مدارک اثبات نشانی مانند قبض خدمات و صورت‌حساب بانکی نیز در دامنهٔ محصول قرار دارند.
 
 **Status: MVP v0.1, desktop and KTP-el pilot.** Local image review and quality heuristics are implemented. The KTP-el intake can compare printed fields using optional offline OCR. The preliminary image workspace still reports OCR and MRZ as inactive.

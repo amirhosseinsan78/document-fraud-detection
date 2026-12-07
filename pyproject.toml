@@ -28,6 +28,9 @@ dev = ["pytest>=8,<10", "pytest-qt>=4.4,<5", "ruff>=0.6,<1"]
 ocr = ["tesserocr==2.13.0"]
 build = ["pyinstaller>=6.10,<7"]
 
+[tool.setuptools.package-data]
+euroid_forensics = ["assets/*.svg", "assets/*.png", "assets/*.ico"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
