@@ -2,13 +2,13 @@
 
 هدف این ابزار دسکتاپ، بررسی نشانه‌های جعل در انواع مدارک و دستکاری در عکس‌های مستقل است. اولویت با پاسپورت، کارت هویت، گواهینامه و مجوز اقامت است. قواعد بررسی هر مدرک به کشور صادرکننده و نسخهٔ آن وابسته‌اند. مدارک اثبات نشانی مانند قبض خدمات و صورت‌حساب بانکی نیز در دامنهٔ محصول قرار دارند.
 
-**Development status.** This branch contains the infrastructure scaffold. The first runnable desktop image-review prototype is tracked in [PR #7](https://github.com/amirhosseinsan78/euroid-forensics/pull/7).
+**Development status.** This branch contains the infrastructure scaffold. The first runnable desktop image-review prototype is tracked in [PR #7](https://github.com/amirhosseinsan78/document-fraud-detection/pull/7).
 
-[نقطهٔ عطف اول — طراحی پایلوت تشخیص جعل مدارک](https://github.com/amirhosseinsan78/euroid-forensics/milestone/2) چهار خروجی دارد: انتخاب پروفایل هویتی، تعریف پایلوت اثبات نشانی، طراحی ارزیابی عکس و برنامهٔ پیاده‌سازی.
+[نقطهٔ عطف اول — طراحی پایلوت تشخیص جعل مدارک](https://github.com/amirhosseinsan78/document-fraud-detection/milestone/2) چهار خروجی دارد: انتخاب پروفایل هویتی، تعریف پایلوت اثبات نشانی، طراحی ارزیابی عکس و برنامهٔ پیاده‌سازی.
 
 Target: Windows 10/11, Python 3.12+. Planned stack: PySide6, OpenCV, local Tesseract OCR through pytesseract, SQLite and PyInstaller.
 
-Repository: [amirhosseinsan78/euroid-forensics](https://github.com/amirhosseinsan78/euroid-forensics) (public). Management: [EuroID Forensics project](https://github.com/users/amirhosseinsan78/projects/1) (private), [MVP v0.1 milestone](https://github.com/amirhosseinsan78/euroid-forensics/milestone/1), [six development issues](https://github.com/amirhosseinsan78/euroid-forensics/issues).
+Repository: [amirhosseinsan78/document-fraud-detection](https://github.com/amirhosseinsan78/document-fraud-detection) (public). Management: [EuroID Forensics project](https://github.com/users/amirhosseinsan78/projects/1) (private), [MVP v0.1 milestone](https://github.com/amirhosseinsan78/document-fraud-detection/milestone/1), [development issues](https://github.com/amirhosseinsan78/document-fraud-detection/issues).
 
 ## Scope
 
