@@ -32,6 +32,7 @@ class CaseReview:
     decided_at: str | None
     revision: int
     ocr: dict
+    admin_ocr: dict | None
 
 
 @dataclass(frozen=True)
@@ -51,10 +52,10 @@ class CaseRepository:
         conn = sqlite3.connect(self.path, timeout=5)
         try:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > 3:
+            if version > 4:
                 raise ValueError("The case database was created by a newer application version.")
             conn.execute("PRAGMA foreign_keys = ON")
-            if version < 3:
+            if version < 4:
                 with conn:
                     conn.execute("BEGIN IMMEDIATE")
                     conn.execute(
@@ -83,7 +84,12 @@ class CaseRepository:
                         "ocr_json TEXT NOT NULL, archived_at TEXT NOT NULL, "
                         "PRIMARY KEY (case_id, revision))"
                     )
-                    conn.execute("PRAGMA user_version = 3")
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS ktp_admin_ocr ("
+                        "case_id TEXT NOT NULL REFERENCES ktp_cases(id), revision INTEGER NOT NULL, "
+                        "ocr_json TEXT NOT NULL, PRIMARY KEY (case_id, revision))"
+                    )
+                    conn.execute("PRAGMA user_version = 4")
             return conn
         except Exception:
             conn.close()
@@ -178,8 +184,10 @@ class CaseRepository:
                 "CASE WHEN typeof(c.form_json) = 'text' "
                 "AND length(CAST(c.form_json AS BLOB)) <= 65536 THEN c.form_json END, "
                 "CASE WHEN typeof(c.image) = 'blob' AND length(c.image) <= ? THEN c.image END, "
-                "c.image_sha256, d.reason, d.decided_at, c.revision, c.ocr_json "
-                "FROM ktp_cases c LEFT JOIN ktp_decisions d ON d.case_id = c.id WHERE c.id = ?",
+                "c.image_sha256, d.reason, d.decided_at, c.revision, c.ocr_json, a.ocr_json "
+                "FROM ktp_cases c LEFT JOIN ktp_decisions d ON d.case_id = c.id "
+                "LEFT JOIN ktp_admin_ocr a ON a.case_id = c.id AND a.revision = c.revision "
+                "WHERE c.id = ?",
                 (MAX_BYTES, case_id),
             ).fetchone()
         if row is None:
@@ -190,7 +198,27 @@ class CaseRepository:
                 raise ValueError
         except (TypeError, ValueError, KeyError, RecursionError) as exc:
             raise ValueError("The saved form cannot be read.") from exc
-        return CaseReview(*row[:4], fields, *row[5:-1], _read_ocr(row[-1]))
+        return CaseReview(
+            *row[:4],
+            fields,
+            *row[5:-2],
+            _read_ocr(row[-2]),
+            _read_ocr(row[-1]) if row[-1] is not None else None,
+        )
+
+    def save_admin_ocr(self, case: CaseReview, result: dict) -> None:
+        """Record evidence for exactly the revision reviewed by the admin."""
+        payload = json.dumps(result, ensure_ascii=False, allow_nan=False)
+        with closing(self._connect()) as conn, conn:
+            saved = conn.execute(
+                "INSERT INTO ktp_admin_ocr (case_id, revision, ocr_json) "
+                "SELECT id, revision, ? FROM ktp_cases WHERE id = ? AND revision = ? "
+                "AND image_sha256 = ? "
+                "ON CONFLICT(case_id, revision) DO UPDATE SET ocr_json = excluded.ocr_json",
+                (payload, case.case_id, case.revision, case.image_sha256),
+            )
+            if saved.rowcount != 1:
+                raise ValueError("This case has changed. Reopen it before running OCR again.")
 
     def record_decision(self, case_id: str, status: str, reason: str) -> None:
         if status not in {APPROVED, REJECTED, PHOTO_REQUESTED}:

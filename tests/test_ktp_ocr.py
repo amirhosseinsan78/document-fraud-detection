@@ -20,7 +20,7 @@ from euroid_forensics.ocr.ktp import (
     compare_fields,
     read_fields,
 )
-from euroid_forensics.storage.case_repository import PENDING, RETURNED, CaseRepository
+from euroid_forensics.storage.case_repository import APPROVED, PENDING, RETURNED, CaseRepository
 from euroid_forensics.ui.ktp_admin import CaseReviewDialog
 from euroid_forensics.ui.ktp_intake import KtpIntakeDialog
 
@@ -96,6 +96,7 @@ def test_ocr_returns_case_can_resume_and_resubmit_to_same_admin_queue(qtbot, tmp
 
     monkeypatch.setattr("euroid_forensics.ui.ktp_intake.assess_card", mock_assessment)
     repo.submit("returned-case", VALUES, {}, image, sha, ocr=mock_assessment(image, VALUES, {}))
+    original = repo.load_review("returned-case")
     assert repo.receipt("returned-case").status == RETURNED
     assert not repo.list_pending()
 
@@ -124,6 +125,8 @@ def test_ocr_returns_case_can_resume_and_resubmit_to_same_admin_queue(qtbot, tmp
         archived = conn.execute("SELECT revision FROM ktp_revisions").fetchall()
     assert archived == [(1,)]
     assert receipt.ocr["fields"]["address"]["status"] == UNCERTAIN
+    with pytest.raises(ValueError, match="has changed"):
+        repo.save_admin_ocr(original, mock_assessment(image, VALUES, {}))
 
     admin = CaseReviewDialog(repo, "returned-case")
     qtbot.addWidget(admin)
@@ -132,17 +135,18 @@ def test_ocr_returns_case_can_resume_and_resubmit_to_same_admin_queue(qtbot, tmp
     assert admin.form.item(0, 1).text() == corrected
     assert admin.form.item(0, 2).text() == corrected
     assert admin.form.item(0, 3).text() == MATCH
-    assert "manually" in admin.details.text()
+    assert "manual review" in admin.ocr_details.text()
 
 
-def test_indonesian_tesseract_reads_clear_synthetic_photo():
+@pytest.fixture
+def indonesian_ocr_photo():
     model_dir = Path(os.environ.get("EUROID_TESSDATA") or Path(sys.prefix) / "tessdata")
     if (
         importlib.util.find_spec("tesserocr") is None
         or not (model_dir / "ind.traineddata").is_file()
     ):
         pytest.skip("Optional offline OCR engine and model are not installed")
-    image = image_bytes(
+    return image_bytes(
         [
             "SYNTHETIC OCR TEST IMAGE",
             "NIK: 0000000000000000",
@@ -153,9 +157,55 @@ def test_indonesian_tesseract_reads_clear_synthetic_photo():
             "Kota Test City",
         ]
     )
-    result = assess_card(image, VALUES, {})
+
+
+def test_indonesian_tesseract_reads_clear_synthetic_photo(indonesian_ocr_photo):
+    result = assess_card(indonesian_ocr_photo, VALUES, {})
     assert result["engine"].startswith("tesseract")
     assert result["fields"]["nik"]["value"] == VALUES["nik"]
     assert result["fields"]["nik"]["status"] == MATCH
     assert result["fields"]["name"]["status"] == MATCH
     assert result["fields"]["address"]["status"] == MATCH
+
+
+@pytest.mark.parametrize("status", [PENDING, APPROVED])
+def test_admin_runs_real_ocr_on_existing_saved_photo(qtbot, tmp_path, status, indonesian_ocr_photo):
+    path = tmp_path / "cases.sqlite3"
+    repo = CaseRepository(path)
+    image = indonesian_ocr_photo
+    values = VALUES | {"nik": "0000000000000001"}
+    sha = hashlib.sha256(image).hexdigest()
+    repo.submit("legacy-case", values, {}, image, sha)
+    if status == APPROVED:
+        repo.record_decision("legacy-case", APPROVED, "Already reviewed")
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP TABLE ktp_admin_ocr")
+        conn.execute("PRAGMA user_version = 3")
+
+    admin = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(admin)
+    admin.show()
+    qtbot.waitUntil(admin.ocr_button.isEnabled)
+    assert admin.form.item(0, 2).text() == "—"
+    qtbot.mouseClick(admin.ocr_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(
+        lambda: admin.worker is None and admin.message.text() == "OCR comparison saved."
+    )
+    assert admin.form.item(0, 1).text() == values["nik"]
+    assert admin.form.item(0, 2).text() == VALUES["nik"]
+    assert admin.form.item(0, 3).text() == MISMATCH
+
+    saved = CaseRepository(path).load_review("legacy-case")
+    assert saved.status == status
+    assert saved.image == image and saved.revision == 1
+    assert not repo.receipt("legacy-case").ocr
+    assert saved.admin_ocr["fields"]["nik"]["status"] == MISMATCH
+    if status == APPROVED:
+        assert saved.reason == "Already reviewed"
+
+    reopened = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(reopened)
+    reopened.show()
+    qtbot.waitUntil(reopened.ocr_button.isEnabled)
+    assert reopened.form.item(0, 3).text() == MISMATCH
+    assert "Admin OCR" in reopened.ocr_details.text()

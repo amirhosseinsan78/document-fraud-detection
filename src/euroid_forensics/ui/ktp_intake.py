@@ -320,12 +320,13 @@ class KtpIntakeDialog(QDialog):
         self.back.setEnabled(False)
         self.next.setEnabled(False)
         self.worker = Worker(job, self)
-        self.worker.succeeded.connect(done)
-        self.worker.failed.connect(self.message.setText)
-        self.worker.finished.connect(self._finished)
+        self.worker.succeeded.connect(done, Qt.ConnectionType.QueuedConnection)
+        self.worker.failed.connect(self.message.setText, Qt.ConnectionType.QueuedConnection)
+        self.worker.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         self.worker.start()
 
     def _finished(self):
+        self.worker.wait()
         self.worker.deleteLater()
         self.worker = None
         self.pages.setEnabled(True)

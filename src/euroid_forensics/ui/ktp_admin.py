@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 
 from euroid_forensics.domain.ktp_intake import FIELDS
 from euroid_forensics.image_processing.loading import decode_image
-from euroid_forensics.ocr.ktp import MISMATCH, UNCERTAIN
+from euroid_forensics.ocr.ktp import MATCH, MISMATCH, UNCERTAIN, assess_saved_card
 from euroid_forensics.storage.case_repository import (
     APPROVED,
     MAX_DECISION_REASON,
@@ -28,6 +28,7 @@ from euroid_forensics.storage.case_repository import (
     PHOTO_REQUESTED,
     REJECTED,
     CaseRepository,
+    CaseReview,
 )
 from euroid_forensics.ui.image_view import ImageView
 from euroid_forensics.ui.worker import Worker
@@ -38,6 +39,7 @@ class CaseReviewDialog(QDialog):
         super().__init__(parent)
         self.repository = repository
         self.case_id = case_id
+        self.case = None
         self.worker = None
         self.setWindowTitle("Review KTP-el case")
         self.resize(1040, 700)
@@ -68,6 +70,15 @@ class CaseReviewDialog(QDialog):
         side_by_side.setStretchFactor(0, 1)
         side_by_side.setStretchFactor(1, 1)
         box.addWidget(side_by_side, 1)
+
+        self.ocr_details = QLabel()
+        self.ocr_details.setTextFormat(Qt.TextFormat.PlainText)
+        self.ocr_details.setWordWrap(True)
+        box.addWidget(self.ocr_details)
+        self.ocr_button = QPushButton("بررسی با OCR · Run OCR")
+        self.ocr_button.setAutoDefault(False)
+        self.ocr_button.clicked.connect(self._check_saved_photo)
+        box.addWidget(self.ocr_button)
 
         self.details = QLabel()
         self.details.setTextFormat(Qt.TextFormat.PlainText)
@@ -115,35 +126,18 @@ class CaseReviewDialog(QDialog):
 
     def _show_case(self, result):
         case, asset = result
+        self.case = case if asset is not None else None
         self.case_header.setText(f"{case.profile} · {case.status}\nCase ID: {case.case_id}")
-        checks = case.ocr.get("fields", {})
         self.form.setRowCount(len(FIELDS))
         for row, field in enumerate(FIELDS):
             entry = case.fields.get(field.key)
             value = (entry.get("value") or entry.get("state")) if isinstance(entry, dict) else None
             self.form.setItem(row, 0, QTableWidgetItem(field.label))
             self.form.setItem(row, 1, QTableWidgetItem(value if isinstance(value, str) else "—"))
-            check = checks.get(field.key, {})
-            self.form.setItem(row, 2, QTableWidgetItem(str(check.get("value") or "—")))
-            status = check.get("status", "Not checked")
-            result_item = QTableWidgetItem(status)
-            if status in {MISMATCH, UNCERTAIN}:
-                font = result_item.font()
-                font.setBold(True)
-                result_item.setFont(font)
-            self.form.setItem(row, 3, result_item)
-        self.form.resizeRowsToContents()
-        note = case.ocr.get("note")
-        if note:
-            self.details.setText(note)
-        elif any(check.get("status") == UNCERTAIN for check in checks.values()):
-            self.details.setText(
-                "OCR could not verify every field. Compare the marked fields manually."
-            )
-        elif not checks:
-            self.details.setText(
-                "No OCR result was saved for this submission. Review the photo manually."
-            )
+        self._show_comparison(
+            case.admin_ocr if case.admin_ocr is not None else case.ocr,
+            admin_run=case.admin_ocr is not None,
+        )
         if asset is None:
             self.card.scene().clear()
             self.card.scene().addText("Saved photo unavailable")
@@ -156,9 +150,48 @@ class CaseReviewDialog(QDialog):
             self.actions.addItem("Reject", REJECTED)
             self.actions.addItem("Request a new photo", PHOTO_REQUESTED)
         elif case.decided_at:
-            self.details.setText(
-                f"Decision saved (UTC): {case.decided_at}\nReason: {case.reason or '—'}"
-            )
+            decision = f"Decision saved (UTC): {case.decided_at}\nReason: {case.reason or '—'}"
+            self.details.setText("\n".join(filter(None, (self.details.text(), decision))))
+
+    def _show_comparison(self, comparison, *, admin_run):
+        checks = comparison.get("fields", {})
+        for row, field in enumerate(FIELDS):
+            check = checks.get(field.key, {})
+            self.form.setItem(row, 2, QTableWidgetItem(str(check.get("value") or "—")))
+            status = check.get("status", "Not checked")
+            result_item = QTableWidgetItem(status)
+            if status in {MISMATCH, UNCERTAIN}:
+                font = result_item.font()
+                font.setBold(True)
+                result_item.setFont(font)
+            self.form.setItem(row, 3, result_item)
+        self.form.resizeRowsToContents()
+        note = comparison.get("note")
+        if not note and checks:
+            matched = sum(check.get("status") == MATCH for check in checks.values())
+            different = sum(check.get("status") == MISMATCH for check in checks.values())
+            uncertain = sum(check.get("status") == UNCERTAIN for check in checks.values())
+            note = f"{matched} matched · {different} different · {uncertain} for manual review"
+        self.ocr_details.setText(
+            ("Admin OCR · " if admin_run else "")
+            + (note or "No saved OCR result. Run OCR on the saved photo to compare fields.")
+        )
+
+    def _check_saved_photo(self):
+        if self.case is not None and self.worker is None:
+            self._run(partial(self._run_ocr, self.case), self._ocr_saved)
+
+    def _run_ocr(self, case: CaseReview, cancel):
+        result = assess_saved_card(case.image, case.fields)
+        try:
+            self.repository.save_admin_ocr(case, result)
+        except (sqlite3.Error, OSError) as exc:
+            raise ValueError("Could not save the OCR comparison. You can retry.") from exc
+        return result
+
+    def _ocr_saved(self, result):
+        self._show_comparison(result, admin_run=True)
+        self.message.setText("OCR comparison saved.")
 
     def _save(self):
         status = self.actions.currentData()
@@ -190,12 +223,13 @@ class CaseReviewDialog(QDialog):
         self.message.setText("Working…")
         self.worker = Worker(job, self)
         self._update_controls()
-        self.worker.succeeded.connect(done)
-        self.worker.failed.connect(self.message.setText)
-        self.worker.finished.connect(self._finished)
+        self.worker.succeeded.connect(done, Qt.ConnectionType.QueuedConnection)
+        self.worker.failed.connect(self.message.setText, Qt.ConnectionType.QueuedConnection)
+        self.worker.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         self.worker.start()
 
     def _finished(self):
+        self.worker.wait()
         self.worker.deleteLater()
         self.worker = None
         if self.message.text() == "Working…":
@@ -203,6 +237,7 @@ class CaseReviewDialog(QDialog):
         self._update_controls()
 
     def _update_controls(self):
+        self.ocr_button.setEnabled(self.worker is None and self.case is not None)
         active = self.worker is None and self.actions.count() > 1
         self.actions.setEnabled(active)
         self.reason.setEnabled(active)

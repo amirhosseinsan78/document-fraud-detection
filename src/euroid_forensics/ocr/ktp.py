@@ -142,20 +142,23 @@ def compare_fields(fields, readings, *, engine=None, note=None):
     recognizable = "nik" in readable and len(readable) >= 3
     for field in FIELDS:
         key = field.key
-        entry = fields[key]
+        entry = fields.get(key)
+        if not isinstance(entry, dict):
+            entry = {}
+        expected_value = entry.get("value")
         candidate, conf = readable.get(key, (None, None))
-        if entry["state"] == "not supplied":
+        if entry.get("state") == "not supplied":
             status = NOT_CHECKED
         elif (
             not recognizable
             or conf is None
             or conf < (90 if key == "nik" else 85)
-            or entry["value"] is None
+            or not isinstance(expected_value, str)
         ):
             status = UNCERTAIN
         else:
             inferred = _canonical(key, candidate)
-            expected = _canonical(key, entry["value"])
+            expected = _canonical(key, expected_value)
             status = MATCH if expected == inferred else MISMATCH
         results[key] = {"status": status, "value": candidate, "confidence": conf}
     return {"engine": engine, "note": note, "fields": results}
@@ -177,7 +180,11 @@ def _engine_tsv(png, model_dir, *, timeout=15):
 
 
 def assess_card(data, values, address_states):
-    fields = validate_fields(values, address_states)
+    return assess_saved_card(data, validate_fields(values, address_states))
+
+
+def assess_saved_card(data, fields):
+    """Compare a saved photo with the submitted snapshot, including older forms."""
     model_dir = Path(os.environ.get("EUROID_TESSDATA") or Path(sys.prefix) / "tessdata")
     if (
         importlib.util.find_spec("tesserocr") is None

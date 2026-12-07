@@ -65,8 +65,10 @@ A corrected submission keeps its case ID and creates a new revision. Fields
 that OCR cannot reliably read are marked for manual review.
 
 In **Admin queue**, select a row to review the original image alongside the
-submitted fields, OCR values and comparison results. Previous cases without
-saved OCR can still be reviewed by hand. Choose **Approve**, **Reject**, or
+submitted fields, OCR values and comparison results. Choose **Run OCR** to
+compare the saved photo on a previous submission and save a separate admin OCR
+result for that revision. The case status and any prior decision stay the same.
+Choose **Approve**, **Reject**, or
 **Request a new photo**, then save the decision. Rejection and photo requests require a reason. Saved decisions
 remain visible in the queue and when reopening the case.
 
