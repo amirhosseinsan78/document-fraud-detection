@@ -2,7 +2,7 @@
 
 ## Scope and current implementation
 
-The KTP admin Image Forensics tab runs local, preliminary observations on the exact uploaded bytes: SHA-256 integrity relative to the upload snapshot, format, decoder verification, and metadata presence. It does not identify digital manipulation, certify authenticity, or change an admin decision. Results are transient in this first iteration. No personal metadata values are exported, and no image is sent to a third-party service. Missing metadata is not a negative authenticity finding. The signature verifier and learned detectors are explicitly marked Not run.
+The KTP admin **File checks** tab runs local, preliminary observations on the exact uploaded bytes: SHA-256 integrity relative to the upload snapshot, format, decoder verification, and metadata presence. The report is saved locally for the current case revision. Missing metadata is an unverified observation. The signature verifier is marked Not run. Local model analysis has its own **AI model results** tab with model controls, progress and visualization maps.
 
 ## Candidate tools
 

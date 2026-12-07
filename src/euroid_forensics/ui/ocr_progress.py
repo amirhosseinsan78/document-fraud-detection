@@ -28,9 +28,9 @@ class OcrProgress(QWidget):
         layout.addWidget(self.busy)
         self.hide()
 
-    def begin(self):
+    def begin(self, message="Starting OCR…"):
         self.bar.setValue(0)
-        self.status.setText("Starting OCR…")
+        self.status.setText(message)
         self.busy.show()
         self.show()
 

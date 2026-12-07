@@ -62,13 +62,12 @@ def test_intake_and_admin_windows_resize_with_accessible_actions(qtbot, tmp_path
     review.show()
     qtbot.waitUntil(lambda: review.worker is None)
     assert review.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
-    review.tabs.setCurrentWidget(review.forensics_tab)
-    review.forensics_results.setCurrentWidget(review.model_page)
+    review.tabs.setCurrentWidget(review.model_tab)
     review.ocr_progress.begin()
     for width, height in ((1535, 840), (980, 680), (640, 460), (500, 380)):
         review.resize(width, height)
         qtbot.waitUntil(lambda: review.width() == width and review.height() == height)
-        for tab in (review.tabs.widget(0), review.ocr_tab, review.forensics_tab):
+        for tab in (review.tabs.widget(0), review.ocr_tab, review.file_tab, review.model_tab):
             review.tabs.setCurrentWidget(tab)
             qtbot.wait(20)
             for control in (
