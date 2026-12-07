@@ -59,7 +59,7 @@ def test_ktp_submits_one_photo_to_persistent_queue(qtbot, tmp_path, monkeypatch)
     assert "Synthetic Lane" in dialog.review_fields.text()
     submit = repository.submit
 
-    def database_unavailable(*args):
+    def database_unavailable(*args, **kwargs):
         raise sqlite3.OperationalError("database locked")
 
     with monkeypatch.context() as patch:

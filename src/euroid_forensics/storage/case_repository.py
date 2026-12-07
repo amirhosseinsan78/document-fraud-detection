@@ -9,11 +9,13 @@ from pathlib import Path
 
 from euroid_forensics.domain.ktp_intake import PROFILE, PROFILE_REVISION, validate_fields
 from euroid_forensics.image_processing.loading import MAX_BYTES
+from euroid_forensics.ocr.ktp import MISMATCH
 
 PENDING = "Pending review"
 APPROVED = "Approved"
 REJECTED = "Rejected"
 PHOTO_REQUESTED = "New photo requested"
+RETURNED = "Returned for correction"
 MAX_DECISION_REASON = 500
 
 
@@ -28,6 +30,16 @@ class CaseReview:
     image_sha256: str
     reason: str | None
     decided_at: str | None
+    revision: int
+    ocr: dict
+
+
+@dataclass(frozen=True)
+class SubmissionReceipt:
+    case_id: str
+    status: str
+    revision: int
+    ocr: dict
 
 
 class CaseRepository:
@@ -39,10 +51,10 @@ class CaseRepository:
         conn = sqlite3.connect(self.path, timeout=5)
         try:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > 2:
+            if version > 3:
                 raise ValueError("The case database was created by a newer application version.")
             conn.execute("PRAGMA foreign_keys = ON")
-            if version < 2:
+            if version < 3:
                 with conn:
                     conn.execute("BEGIN IMMEDIATE")
                     conn.execute(
@@ -56,7 +68,22 @@ class CaseRepository:
                         "case_id TEXT PRIMARY KEY REFERENCES ktp_cases(id), "
                         "status TEXT NOT NULL, reason TEXT NOT NULL, decided_at TEXT NOT NULL)"
                     )
-                    conn.execute("PRAGMA user_version = 2")
+                    columns = {column[1] for column in conn.execute("PRAGMA table_info(ktp_cases)")}
+                    if "revision" not in columns:
+                        conn.execute(
+                            "ALTER TABLE ktp_cases ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"
+                        )
+                        conn.execute(
+                            "ALTER TABLE ktp_cases ADD COLUMN ocr_json TEXT NOT NULL DEFAULT '{}'"
+                        )
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS ktp_revisions ("
+                        "case_id TEXT NOT NULL REFERENCES ktp_cases(id), revision INTEGER NOT NULL, "
+                        "form_json TEXT NOT NULL, image_sha256 TEXT NOT NULL, image BLOB NOT NULL, "
+                        "ocr_json TEXT NOT NULL, archived_at TEXT NOT NULL, "
+                        "PRIMARY KEY (case_id, revision))"
+                    )
+                    conn.execute("PRAGMA user_version = 3")
             return conn
         except Exception:
             conn.close()
@@ -69,6 +96,9 @@ class CaseRepository:
         address_states: dict[str, str],
         image: bytes,
         image_sha256: str,
+        *,
+        ocr: dict | None = None,
+        expected_revision: int | None = None,
     ) -> str:
         fields = validate_fields(values, address_states)
         if not image or len(image) > MAX_BYTES:
@@ -77,18 +107,55 @@ class CaseRepository:
             {"profile_revision": PROFILE_REVISION, "fields": fields}, ensure_ascii=False
         )
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        review = ocr or {}
+        status = (
+            RETURNED
+            if any(field["status"] == MISMATCH for field in review.get("fields", {}).values())
+            else PENDING
+        )
+        ocr_json = json.dumps(review, ensure_ascii=False, allow_nan=False)
         with closing(self._connect()) as conn, conn:
-            result = conn.execute(
-                "INSERT INTO ktp_cases VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
-                (case_id, now, PROFILE, PENDING, form, image_sha256, image),
-            )
-            if result.rowcount == 0:
-                existing = conn.execute(
-                    "SELECT form_json, image_sha256 FROM ktp_cases WHERE id = ?", (case_id,)
-                ).fetchone()
-                if existing != (form, image_sha256):
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT form_json, image_sha256, revision, status FROM ktp_cases WHERE id = ?",
+                (case_id,),
+            ).fetchone()
+            if existing is None:
+                if expected_revision is not None:
+                    raise ValueError("The original submission no longer exists.")
+                conn.execute(
+                    "INSERT INTO ktp_cases (id, created_at, profile, status, form_json, "
+                    "image_sha256, image, ocr_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (case_id, now, PROFILE, status, form, image_sha256, image, ocr_json),
+                )
+            elif expected_revision is None:
+                if existing[:3] != (form, image_sha256, 1):
                     raise ValueError("This case ID already has a different submission.")
+            elif existing[:3] != (form, image_sha256, expected_revision + 1):
+                if existing[2:] != (expected_revision, RETURNED):
+                    raise ValueError("This case has changed. Reopen it before submitting again.")
+                if existing[:2] == (form, image_sha256):
+                    raise ValueError("Update the form or replace the photo before resubmitting.")
+                conn.execute(
+                    "INSERT INTO ktp_revisions SELECT id, revision, form_json, image_sha256, "
+                    "image, ocr_json, ? FROM ktp_cases WHERE id = ?",
+                    (now, case_id),
+                )
+                conn.execute(
+                    "UPDATE ktp_cases SET status = ?, form_json = ?, image_sha256 = ?, image = ?, "
+                    "ocr_json = ?, revision = revision + 1 WHERE id = ?",
+                    (status, form, image_sha256, image, ocr_json, case_id),
+                )
         return case_id
+
+    def receipt(self, case_id: str) -> SubmissionReceipt:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT status, revision, ocr_json FROM ktp_cases WHERE id = ?", (case_id,)
+            ).fetchone()
+        if row is None:
+            raise ValueError("This case is no longer available.")
+        return SubmissionReceipt(case_id, row[0], row[1], _read_ocr(row[2]))
 
     def list_pending(self) -> list[tuple[str, str, str, str]]:
         return self.list_cases(PENDING)
@@ -96,9 +163,11 @@ class CaseRepository:
     def list_cases(self, status: str | None = None) -> list[tuple[str, str, str, str]]:
         with closing(self._connect()) as conn:
             return conn.execute(
-                "SELECT id, created_at, profile, status FROM ktp_cases "
+                "SELECT id, COALESCE((SELECT MAX(r.archived_at) FROM ktp_revisions r "
+                "WHERE r.case_id = ktp_cases.id), created_at) AS submitted_at, profile, status "
+                "FROM ktp_cases "
                 "WHERE (? IS NULL OR status = ?) "
-                "ORDER BY created_at DESC, id DESC LIMIT 100",
+                "ORDER BY submitted_at DESC, id DESC LIMIT 100",
                 (status, status),
             ).fetchall()
 
@@ -109,7 +178,7 @@ class CaseRepository:
                 "CASE WHEN typeof(c.form_json) = 'text' "
                 "AND length(CAST(c.form_json AS BLOB)) <= 65536 THEN c.form_json END, "
                 "CASE WHEN typeof(c.image) = 'blob' AND length(c.image) <= ? THEN c.image END, "
-                "c.image_sha256, d.reason, d.decided_at "
+                "c.image_sha256, d.reason, d.decided_at, c.revision, c.ocr_json "
                 "FROM ktp_cases c LEFT JOIN ktp_decisions d ON d.case_id = c.id WHERE c.id = ?",
                 (MAX_BYTES, case_id),
             ).fetchone()
@@ -121,7 +190,7 @@ class CaseRepository:
                 raise ValueError
         except (TypeError, ValueError, KeyError, RecursionError) as exc:
             raise ValueError("The saved form cannot be read.") from exc
-        return CaseReview(*row[:4], fields, *row[5:])
+        return CaseReview(*row[:4], fields, *row[5:-1], _read_ocr(row[-1]))
 
     def record_decision(self, case_id: str, status: str, reason: str) -> None:
         if status not in {APPROVED, REJECTED, PHOTO_REQUESTED}:
@@ -145,3 +214,20 @@ class CaseRepository:
                 "INSERT INTO ktp_decisions (case_id, status, reason, decided_at) VALUES (?, ?, ?, ?)",
                 (case_id, status, reason, decided_at),
             )
+
+
+def _read_ocr(raw):
+    try:
+        if not isinstance(raw, str) or len(raw) > 65536:
+            raise ValueError
+        data = json.loads(raw)
+        rows = data.get("fields", {}) if isinstance(data, dict) else None
+        if (
+            isinstance(rows, dict)
+            and all(isinstance(x, dict) and isinstance(x.get("status"), str) for x in rows.values())
+            and (data.get("note") is None or isinstance(data["note"], str))
+        ):
+            return data
+    except (ValueError, TypeError, RecursionError):
+        pass
+    return {"note": "The saved OCR result is unavailable. Review the photo manually."}

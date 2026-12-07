@@ -2,7 +2,7 @@
 
 هدف این ابزار دسکتاپ، بررسی نشانه‌های جعل در انواع مدارک و دستکاری در عکس‌های مستقل است. اولویت با پاسپورت، کارت هویت، گواهینامه و مجوز اقامت است. قواعد بررسی هر مدرک به کشور صادرکننده و نسخهٔ آن وابسته‌اند. مدارک اثبات نشانی مانند قبض خدمات و صورت‌حساب بانکی نیز در دامنهٔ محصول قرار دارند.
 
-**Status: MVP v0.1, first runnable desktop phase.** Local image review and quality heuristics are implemented. OCR, MRZ validation, official document profiles and fraud classification are extension contracts only and are explicitly shown as not run / unsupported.
+**Status: MVP v0.1, desktop and KTP-el pilot.** Local image review and quality heuristics are implemented. The KTP-el intake can compare printed fields using optional offline OCR. The preliminary image workspace still reports OCR and MRZ as inactive.
 
 [نقطهٔ عطف اول — طراحی پایلوت تشخیص جعل مدارک](https://github.com/amirhosseinsan78/document-fraud-detection/milestone/2) چهار خروجی دارد: انتخاب پروفایل هویتی، تعریف پایلوت اثبات نشانی، طراحی ارزیابی عکس و برنامهٔ پیاده‌سازی.
 
@@ -23,13 +23,13 @@ Install 64-bit Python 3.12 or newer with pip and the Python launcher. In PowerSh
 ```powershell
 git clone https://github.com/amirhosseinsan78/document-fraud-detection.git
 cd document-fraud-detection
-git switch feat/mvp-desktop-shell
+git switch codex/indonesia-ktp-ocr
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -c requirements/windows-py312.constraints.txt -e ".[dev]"
 .\.venv\Scripts\python.exe -m euroid_forensics
 ```
 
-After the PR is merged, the same files are available on `main`. The constraint snapshot records exact runtime/test versions validated on Windows x64 / Python 3.12; other Python versions can install `-e ".[dev]"` without the constraint file, but need their own verification. No PowerShell activation or execution-policy change is required.
+The constraint snapshot records exact runtime/test versions validated on Windows x64 / Python 3.12. Other Python versions can install `-e ".[dev]"` without the constraint file. No PowerShell activation or execution-policy change is required.
 
 Start with synthetic non-identity samples, or choose a light palette:
 
@@ -38,7 +38,20 @@ Start with synthetic non-identity samples, or choose a light palette:
 .\.venv\Scripts\python.exe -m euroid_forensics --demo --theme light
 ```
 
-The installed GUI entry point is `.\.venv\Scripts\euroid-forensics.exe`. A standalone PyInstaller executable is not delivered in this phase. Tesseract is not needed to run the application. The optional `ocr` extra only installs a future wrapper dependency; it does not activate OCR or install its native engine/models.
+The installed GUI entry point is `.\.venv\Scripts\euroid-forensics.exe`. For the local KTP-el OCR pilot, install the optional Python wheel and pinned Indonesian model once:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,ocr]"
+$models = New-Item -ItemType Directory -Force '.venv/tessdata'
+$model = Join-Path $models.FullName 'ind.traineddata'
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/65727574dfcd264acbb0c3e07860e4e9e9b22185/ind.traineddata' -OutFile $model
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $model).Hash -ne '69786901DA87AB8766C1EA7FBB10B28F2110C14DA3F6C8F2735DF131FBA95D88') { throw 'Unexpected OCR model checksum.' }
+```
+
+Restart the application after setup. The bundled Tesseract library runs in a
+time-limited subprocess without sending document images over the network.
+Set `EUROID_TESSDATA` to use a different local model directory. If OCR is
+unavailable or times out, the case goes to manual review.
 
 ## Indonesia KTP-el intake
 
@@ -46,15 +59,23 @@ Choose **KTP-el intake…** in the desktop workspace. Select **Indonesia** and
 **KTP-el WNI**, enter the printed fields, and choose one JPG or PNG from the side
 showing the portrait and NIK. Confirm the side after previewing it. Review the
 form and photo before selecting **Submit case**. The receipt shows the case ID.
+For a clearly read mismatch, the receipt lists the field and offers **Edit and
+resubmit**. Reopen a returned case later from the first step using its case ID.
+A corrected submission keeps its case ID and creates a new revision. Fields
+that OCR cannot reliably read are marked for manual review.
+
 In **Admin queue**, select a row to review the original image alongside the
-submitted fields. Choose **Approve**, **Reject**, or **Request a new photo**, then
-save the decision. Rejection and photo requests require a reason. Saved decisions
+submitted fields, OCR values and comparison results. Previous cases without
+saved OCR can still be reviewed by hand. Choose **Approve**, **Reject**, or
+**Request a new photo**, then save the decision. Rejection and photo requests require a reason. Saved decisions
 remain visible in the queue and when reopening the case.
 
 This first slice is a local workspace for synthetic cases. It saves submitted
 fields and original image bytes in a separate SQLite file next to the report
-database. A photo request records a status and reason locally. Applicant
-notifications, replacement uploads, and OCR are separate steps.
+database. Corrected submissions archive the earlier form, image and OCR evidence
+locally. A manual admin photo request records a status and reason. External
+notifications and the reply to that manual request are separate steps. Automatic
+returns for readable OCR mismatches can already be corrected and resubmitted.
 
 ## Review workflow
 
@@ -86,7 +107,7 @@ Saved SQLite snapshots are untrusted input: schema/type/range/collection limits 
 src/euroid_forensics/
   ui/                   # PySide6 shell, image viewer, report renderer, palettes
   image_processing/     # bounded decoding and OpenCV quality heuristics
-  ocr/                  # OCR contracts, no active engine
+  ocr/                  # optional offline KTP-el OCR and comparison
   document_validation/  # MRZ contract and empty template registry
   fraud_detection/      # detector contract, no active model
   storage/              # versioned SQLite report snapshots

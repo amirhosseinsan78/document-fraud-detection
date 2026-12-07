@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -37,7 +38,8 @@ from euroid_forensics.domain.ktp_intake import (
     validate_fields,
 )
 from euroid_forensics.image_processing.loading import decode_image, read_image_bytes
-from euroid_forensics.storage.case_repository import CaseRepository
+from euroid_forensics.ocr.ktp import MISMATCH, UNCERTAIN, assess_card
+from euroid_forensics.storage.case_repository import RETURNED, CaseRepository, SubmissionReceipt
 from euroid_forensics.ui.ktp_admin import CaseReviewDialog
 from euroid_forensics.ui.worker import Worker
 
@@ -75,6 +77,8 @@ class KtpIntakeDialog(QDialog):
         super().__init__(parent)
         self.repository = repository
         self.case_id = uuid4().hex
+        self.revision = None
+        self.returned = None
         self.attachment = None
         self.worker = None
         self.inputs = {}
@@ -126,6 +130,7 @@ class KtpIntakeDialog(QDialog):
         form.addRow("Country", self.country)
         form.addRow("Document", self.document)
         form.addRow("Profile", _label(PROFILE_REVISION))
+        form.addRow(_button("Open a case returned for correction…", self._find_returned))
         return page
 
     def _update_documents(self, index):
@@ -198,6 +203,8 @@ class KtpIntakeDialog(QDialog):
         self.receipt = _label()
         self.receipt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         box.addWidget(self.receipt)
+        self.edit_returned = _button("Edit and resubmit", self._edit_returned)
+        box.addWidget(self.edit_returned)
         box.addWidget(_button("Open admin queue", lambda: self.tabs.setCurrentIndex(1)))
         box.addWidget(_button("Start another case", self._reset))
         box.addStretch()
@@ -328,22 +335,105 @@ class KtpIntakeDialog(QDialog):
             self.message.clear()
 
     def _submit(self, values, states, data, sha, cancel):
+        assessment = assess_card(data, values, states)
         try:
-            return self.repository.submit(self.case_id, values, states, data, sha)
+            self.repository.submit(
+                self.case_id,
+                values,
+                states,
+                data,
+                sha,
+                ocr=assessment,
+                expected_revision=self.revision,
+            )
+            return self.repository.receipt(self.case_id)
         except (sqlite3.Error, OSError) as exc:
             raise ValueError("Could not submit the case. Your draft is ready to retry.") from exc
 
-    def _show_receipt(self, case_id):
+    def _show_receipt(self, receipt: SubmissionReceipt):
         self._show_step(4)
-        self._clear_photo()
         self.review_photo.clear()
         self.review_fields.clear()
-        self.receipt.setText(f"Case submitted · Pending review\n\nCase ID: {case_id}")
+        returned = receipt.status == RETURNED
+        self.returned = receipt if returned else None
+        self.edit_returned.setVisible(returned)
+        checks = receipt.ocr.get("fields", {})
+        text = [f"{receipt.status} · Case ID: {receipt.case_id}"]
+        if returned:
+            text.append("Check these fields against the card. Edit the form or replace the photo.")
+            values, _ = self._values()
+            text.extend(
+                f"{field.label}: form {values[field.key]} · photo {checks[field.key]['value']}"
+                for field in FIELDS
+                if checks.get(field.key, {}).get("status") == MISMATCH
+            )
+        else:
+            self._clear_photo()
+            if receipt.ocr.get("note") or any(
+                row.get("status") == UNCERTAIN for row in checks.values()
+            ):
+                text.append("The admin will review fields OCR could not verify.")
+        self.receipt.setText("\n\n".join(text))
         if self.tabs.currentIndex() == 1:
             self._refresh()
 
+    def _edit_returned(self):
+        if self.returned is None:
+            return
+        self.revision = self.returned.revision
+        self._show_step(1)
+        self.message.setText(
+            "Correct the indicated fields or replace the photo, then submit again."
+        )
+
+    def _find_returned(self):
+        case_id, ok = QInputDialog.getText(self, "Open returned case", "Case ID from the receipt")
+        if ok and case_id.strip():
+            self._run(partial(self._load_returned, case_id.strip()), self._restore_returned)
+
+    def _load_returned(self, case_id, cancel):
+        try:
+            case = self.repository.load_review(case_id)
+        except (sqlite3.Error, OSError) as exc:
+            raise ValueError("Could not open the returned case. Try again.") from exc
+        if case.status != RETURNED:
+            raise ValueError("This case is not awaiting correction.")
+        photo = None
+        if case.image:
+            try:
+                asset = decode_image(case.image, "ktp.jpg")
+                if asset.sha256 == case.image_sha256:
+                    photo = case.image, asset
+            except ValueError:
+                pass
+        return case, photo
+
+    def _restore_returned(self, result):
+        case, photo = result
+        self._reset()
+        self.case_id = case.case_id
+        self.country.setCurrentIndex(1)
+        self.document.setCurrentIndex(1)
+        for key, widget in self.inputs.items():
+            field = case.fields.get(key, {})
+            value = field.get("value") or ""
+            if isinstance(widget, QComboBox):
+                widget.setCurrentText(value)
+            else:
+                widget.setText(value)
+            state = field.get("state")
+            if key in self.address_options and state in ADDRESS_STATES:
+                self.address_options[key].setCurrentText(state)
+        if photo:
+            self._show_photo(photo)
+            self.confirm_side.setChecked(True)
+        self._show_receipt(SubmissionReceipt(case.case_id, case.status, case.revision, case.ocr))
+
     def _reset(self):
         self.case_id = uuid4().hex
+        self.revision = None
+        self.returned = None
+        self._clear_photo()
         for entry in self.inputs.values():
             if isinstance(entry, QComboBox):
                 entry.setCurrentIndex(0)

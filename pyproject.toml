@@ -25,7 +25,7 @@ euroid-forensics = "euroid_forensics.__main__:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "pytest-qt>=4.4,<5", "ruff>=0.6,<1"]
-ocr = ["pytesseract>=0.3.13,<0.4"]
+ocr = ["tesserocr==2.13.0"]
 build = ["pyinstaller>=6.10,<7"]
 
 [tool.setuptools.packages.find]

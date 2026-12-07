@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from euroid_forensics.domain.ktp_intake import FIELDS
 from euroid_forensics.image_processing.loading import decode_image
+from euroid_forensics.ocr.ktp import MISMATCH, UNCERTAIN
 from euroid_forensics.storage.case_repository import (
     APPROVED,
     MAX_DECISION_REASON,
@@ -51,14 +52,18 @@ class CaseReviewDialog(QDialog):
         self.card = ImageView()
         self.card.setAccessibleName("Submitted card photo. Drag to pan and scroll to zoom.")
         side_by_side.addWidget(self.card)
-        self.form = QTableWidget(0, 2)
-        self.form.setAccessibleName("Manually entered card fields")
-        self.form.setHorizontalHeaderLabels(["Field", "Submitted value"])
+        self.form = QTableWidget(0, 4)
+        self.form.setAccessibleName("Comparison of submitted card fields with OCR")
+        self.form.setHorizontalHeaderLabels(
+            ["Field", "Submitted value", "Read from photo", "Comparison"]
+        )
         self.form.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.form.horizontalHeader().setSectionResizeMode(
             0, QHeaderView.ResizeMode.ResizeToContents
         )
         self.form.horizontalHeader().setStretchLastSection(True)
+        self.form.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        self.form.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         side_by_side.addWidget(self.form)
         side_by_side.setStretchFactor(0, 1)
         side_by_side.setStretchFactor(1, 1)
@@ -111,13 +116,34 @@ class CaseReviewDialog(QDialog):
     def _show_case(self, result):
         case, asset = result
         self.case_header.setText(f"{case.profile} · {case.status}\nCase ID: {case.case_id}")
+        checks = case.ocr.get("fields", {})
         self.form.setRowCount(len(FIELDS))
         for row, field in enumerate(FIELDS):
             entry = case.fields.get(field.key)
             value = (entry.get("value") or entry.get("state")) if isinstance(entry, dict) else None
             self.form.setItem(row, 0, QTableWidgetItem(field.label))
             self.form.setItem(row, 1, QTableWidgetItem(value if isinstance(value, str) else "—"))
+            check = checks.get(field.key, {})
+            self.form.setItem(row, 2, QTableWidgetItem(str(check.get("value") or "—")))
+            status = check.get("status", "Not checked")
+            result_item = QTableWidgetItem(status)
+            if status in {MISMATCH, UNCERTAIN}:
+                font = result_item.font()
+                font.setBold(True)
+                result_item.setFont(font)
+            self.form.setItem(row, 3, result_item)
         self.form.resizeRowsToContents()
+        note = case.ocr.get("note")
+        if note:
+            self.details.setText(note)
+        elif any(check.get("status") == UNCERTAIN for check in checks.values()):
+            self.details.setText(
+                "OCR could not verify every field. Compare the marked fields manually."
+            )
+        elif not checks:
+            self.details.setText(
+                "No OCR result was saved for this submission. Review the photo manually."
+            )
         if asset is None:
             self.card.scene().clear()
             self.card.scene().addText("Saved photo unavailable")
