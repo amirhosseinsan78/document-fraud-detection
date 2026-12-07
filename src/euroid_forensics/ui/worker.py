@@ -10,16 +10,21 @@ from euroid_forensics.services import AnalysisCancelled, check_cancelled
 class Worker(QThread):
     succeeded = Signal(object)
     failed = Signal(str)
+    progress = Signal(int, str)
 
-    def __init__(self, job, parent=None):
+    def __init__(self, job, parent=None, *, reports_progress=False):
         super().__init__(parent)
         self.cancel_event = Event()
         self.job = job
+        self.reports_progress = reports_progress
 
     def run(self):
         try:
             check_cancelled(self.cancel_event)
-            result = self.job(self.cancel_event)
+            if self.reports_progress:
+                result = self.job(self.cancel_event, self.progress.emit)
+            else:
+                result = self.job(self.cancel_event)
             check_cancelled(self.cancel_event)
             self.succeeded.emit(result)
         except AnalysisCancelled:

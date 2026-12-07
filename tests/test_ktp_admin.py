@@ -48,6 +48,13 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(qtbot, tm
     dialog.show()
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.card.asset is not None)
     assert dialog.card.asset.width == 180
+    assert dialog.tabs.count() == 2
+    assert dialog.tabs.tabText(1) == "OCR Comparison"
+    assert dialog.form.columnCount() == 6
+    assert dialog.form.horizontalHeaderItem(4).text() == "OCR Confidence"
+    assert dialog.form.horizontalHeaderItem(5).text() == "Field score"
+    dialog.tabs.setCurrentWidget(dialog.form)
+    assert dialog.form.isVisible()
     assert dialog.form.item(0, 1).text() == values["nik"]
     assert dialog.form.item(1, 1).text() == values["name"]
     dialog.actions.setCurrentIndex(dialog.actions.findData(decision))

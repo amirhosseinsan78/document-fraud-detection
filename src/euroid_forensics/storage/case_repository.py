@@ -105,6 +105,7 @@ class CaseRepository:
         *,
         ocr: dict | None = None,
         expected_revision: int | None = None,
+        confirmed_review: bool = False,
     ) -> str:
         fields = validate_fields(values, address_states)
         if not image or len(image) > MAX_BYTES:
@@ -116,7 +117,8 @@ class CaseRepository:
         review = ocr or {}
         status = (
             RETURNED
-            if any(field["status"] == MISMATCH for field in review.get("fields", {}).values())
+            if not confirmed_review
+            and any(field["status"] == MISMATCH for field in review.get("fields", {}).values())
             else PENDING
         )
         ocr_json = json.dumps(review, ensure_ascii=False, allow_nan=False)
@@ -246,7 +248,7 @@ class CaseRepository:
 
 def _read_ocr(raw):
     try:
-        if not isinstance(raw, str) or len(raw) > 65536:
+        if not isinstance(raw, str) or len(raw) > 262144:
             raise ValueError
         data = json.loads(raw)
         rows = data.get("fields", {}) if isinstance(data, dict) else None

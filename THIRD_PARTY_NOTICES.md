@@ -11,6 +11,8 @@ This is a planning inventory, not the complete notices required for redistributi
 | tesserocr | Optional native OCR wrapper | [MIT](https://github.com/sirfz/tesserocr/blob/master/LICENSE) |
 | Tesseract | Native OCR engine supplied by the optional Windows wheel | [Apache-2.0](https://github.com/tesseract-ocr/tesseract/blob/main/LICENSE) |
 | tessdata_fast Indonesian model | Separately installed offline OCR model | [Apache-2.0](https://github.com/tesseract-ocr/tessdata_fast/blob/main/LICENSE) |
+| RapidOCR / PP-OCRv6 | Optional offline OCR detection and recognition | [RapidOCR upstream](https://github.com/RapidAI/RapidOCR); review model-specific licenses before redistribution |
+| ONNX Runtime | Optional local OCR inference | [Upstream license](https://github.com/microsoft/onnxruntime/blob/main/LICENSE) |
 | SQLite | Local database engine | [Public domain](https://sqlite.org/copyright.html) |
 | PyInstaller | Windows executable build tooling | [GPL with distribution exception and some Apache-2.0 files](https://github.com/pyinstaller/pyinstaller/blob/develop/COPYING.txt) |
 | pytest | Development testing | [MIT](https://github.com/pytest-dev/pytest/blob/main/LICENSE) |

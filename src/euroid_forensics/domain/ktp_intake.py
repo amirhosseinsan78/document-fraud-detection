@@ -35,6 +35,10 @@ FIELDS = (
     Field("issue_date", "Tanggal terbit", required=False),
     Field("occupation", "Pekerjaan", required=False),
     Field("marital_status", "Status perkawinan", required=False),
+    Field("blood_type", "Gol. Darah", required=False),
+    Field("religion", "Agama", required=False),
+    Field("nationality", "Kewarganegaraan", required=False),
+    Field("valid_until", "Berlaku Hingga", required=False),
 )
 
 
@@ -49,7 +53,7 @@ def validate_fields(values: dict[str, str], address_states: dict[str, str]) -> d
     for field in FIELDS:
         state = address_states.get(field.key, "")
         if state:
-            if not field.address_status or state not in ADDRESS_STATES:
+            if state not in ADDRESS_STATES:
                 raise FieldError(field, "Select a valid field status.")
             fields[field.key] = {"state": state, "value": None}
             continue

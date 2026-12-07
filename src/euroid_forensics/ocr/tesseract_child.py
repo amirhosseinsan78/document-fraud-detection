@@ -11,7 +11,10 @@ def main():
 
     with Image.open(io.BytesIO(sys.stdin.buffer.read())) as image:
         with PyTessBaseAPI(
-            path=sys.argv[1], lang="ind", psm=PSM.SINGLE_BLOCK, oem=OEM.LSTM_ONLY
+            path=sys.argv[1],
+            lang="ind",
+            psm=int(sys.argv[2]) if len(sys.argv) > 2 else PSM.SINGLE_BLOCK,
+            oem=OEM.LSTM_ONLY,
         ) as api:
             api.SetImage(image)
             sys.stdout.buffer.write(

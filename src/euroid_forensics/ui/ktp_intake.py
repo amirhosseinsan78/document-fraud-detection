@@ -1,12 +1,13 @@
 """KTP-el WNI intake and local pending-review queue."""
 
 import sqlite3
+from copy import deepcopy
 from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSplitter,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -38,9 +40,18 @@ from euroid_forensics.domain.ktp_intake import (
     validate_fields,
 )
 from euroid_forensics.image_processing.loading import decode_image, read_image_bytes
-from euroid_forensics.ocr.ktp import MISMATCH, UNCERTAIN, assess_card
+from euroid_forensics.ocr.ktp import (
+    MISMATCH,
+    NO_VALUE,
+    OCR_ONLY,
+    UNCERTAIN,
+    assess_saved_card,
+    compare_fields,
+)
 from euroid_forensics.storage.case_repository import RETURNED, CaseRepository, SubmissionReceipt
+from euroid_forensics.ui.image_view import ImageView
 from euroid_forensics.ui.ktp_admin import CaseReviewDialog
+from euroid_forensics.ui.ocr_progress import OcrProgress
 from euroid_forensics.ui.worker import Worker
 
 
@@ -71,7 +82,13 @@ def _load_attachment(path, cancel):
 
 
 class KtpIntakeDialog(QDialog):
-    steps = ("Document", "Card details", "Card photo", "Review and submit", "Receipt")
+    steps = (
+        "Document",
+        "Card photo and OCR",
+        "Review extracted fields",
+        "Review and submit",
+        "Receipt",
+    )
 
     def __init__(self, repository: CaseRepository, parent=None):
         super().__init__(parent)
@@ -80,11 +97,15 @@ class KtpIntakeDialog(QDialog):
         self.revision = None
         self.returned = None
         self.attachment = None
+        self.extraction = None
+        self.scan_sha = None
+        self.prefilled = {}
+        self.field_hints = {}
         self.worker = None
         self.inputs = {}
         self.address_options = {}
         self.setWindowTitle("Indonesia KTP-el intake")
-        self.resize(900, 720)
+        self.resize(1160, 760)
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 16)
         root.addWidget(_label("Local pilot workspace · Synthetic cases only"))
@@ -98,13 +119,15 @@ class KtpIntakeDialog(QDialog):
         self.pages = QStackedWidget()
         layout.addWidget(self.pages, 1)
         self.pages.addWidget(self._document_page())
-        self.pages.addWidget(self._form_page())
         self.pages.addWidget(self._photo_page())
+        self.pages.addWidget(self._form_page())
         self.pages.addWidget(self._review_page())
         self.pages.addWidget(self._receipt_page())
         self.message = _label()
         self.message.setObjectName("notice")
         layout.addWidget(self.message)
+        self.ocr_progress = OcrProgress(self)
+        layout.addWidget(self.ocr_progress)
         nav = QHBoxLayout()
         self.back = _button("Back", lambda: self._show_step(self.pages.currentIndex() - 1))
         self.next = _button("Continue", self._advance)
@@ -140,9 +163,34 @@ class KtpIntakeDialog(QDialog):
             self.document.addItem("KTP-el WNI · Physical national identity card")
         self.document.setEnabled(bool(index))
 
+    def _preview_panel(self):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.addWidget(_label("Original document · scroll to zoom, drag to pan"))
+        viewer = ImageView(panel)
+        viewer.setMinimumSize(220, 220)
+        layout.addWidget(viewer, 1)
+        controls = QHBoxLayout()
+        controls.addWidget(_button("−", lambda: viewer.zoom(1 / 1.25)))
+        controls.addWidget(_button("Fit", viewer.fit_image))
+        controls.addWidget(_button("+", lambda: viewer.zoom(1.25)))
+        layout.addLayout(controls)
+        return panel, viewer
+
     def _form_page(self):
+        outer = QWidget()
+        layout = QVBoxLayout(outer)
+        self.scan_note = _label("Run OCR first, then check every field against the original photo.")
+        layout.addWidget(self.scan_note)
+        self.field_splitter = QSplitter(Qt.Orientation.Horizontal)
+        panel, self.field_photo = self._preview_panel()
+        self.field_splitter.addWidget(panel)
         page = QWidget()
         form = QFormLayout(page)
+        form.setVerticalSpacing(5)
+        form.setHorizontalSpacing(8)
+        form.setContentsMargins(6, 6, 6, 6)
         for field in FIELDS:
             if field.key == "gender":
                 entry = QComboBox()
@@ -152,21 +200,41 @@ class KtpIntakeDialog(QDialog):
                 entry.setMaxLength(200)
                 if field.key in {"birth_date", "issue_date"}:
                     entry.setPlaceholderText("DD-MM-YYYY")
+                elif field.key == "address":
+                    entry.setPlaceholderText("As printed, e.g. KP. SAMPLE ROAD")
+                    entry.setToolTip(
+                        "Include punctuation if printed on the card; do not add it if absent."
+                    )
+                elif not field.required:
+                    entry.setPlaceholderText("Optional · leave blank if unknown")
             entry.setAccessibleName(field.label)
             self.inputs[field.key] = entry
-            if field.address_status:
-                options = QComboBox()
-                options.setAccessibleName(f"{field.label} field status")
-                options.addItems(["As printed", *ADDRESS_STATES])
-                options.currentIndexChanged.connect(lambda index, e=entry: e.setEnabled(index == 0))
-                self.address_options[field.key] = options
-                row = QHBoxLayout()
-                row.addWidget(entry, 1)
-                row.addWidget(options)
-                form.addRow(field.label, row)
-            else:
-                form.addRow(field.label + (" (optional)" if not field.required else ""), entry)
-        return _scroll(page)
+            options = QComboBox()
+            options.setAccessibleName(f"{field.label} field status")
+            options.addItems(["As printed", *ADDRESS_STATES])
+            options.currentIndexChanged.connect(lambda index, e=entry: e.setEnabled(index == 0))
+            self.address_options[field.key] = options
+            row = QHBoxLayout()
+            row.setSpacing(5)
+            row.addWidget(entry, 1)
+            row.addWidget(options)
+            hint = _label()
+            hint.setMinimumWidth(95)
+            hint.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.field_hints[field.key] = hint
+            row.addWidget(hint)
+            form.addRow(field.label + (" *" if field.required else ""), row)
+        self.field_scroll = _scroll(page)
+        self.field_splitter.addWidget(self.field_scroll)
+        self.field_splitter.setChildrenCollapsible(False)
+        self.field_splitter.setStretchFactor(0, 2)
+        self.field_splitter.setStretchFactor(1, 3)
+        self.field_splitter.setSizes([420, 680])
+        layout.addWidget(self.field_splitter, 1)
+        layout.addWidget(
+            _label("* Required field · all suggestions must be checked against the photo.")
+        )
+        return outer
 
     def _photo_page(self):
         page = QWidget()
@@ -189,13 +257,29 @@ class KtpIntakeDialog(QDialog):
     def _review_page(self):
         page = QWidget()
         box = QVBoxLayout(page)
-        self.review_photo = _label()
-        self.review_photo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        box.addWidget(self.review_photo)
-        self.review_fields = _label()
-        box.addWidget(self.review_fields)
-        box.addStretch()
-        return _scroll(page)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        panel, self.review_photo = self._preview_panel()
+        splitter.addWidget(panel)
+        self.review_table = QTableWidget(0, 3)
+        self.review_table.setHorizontalHeaderLabels(["Field", "Final value", "Review status"])
+        self.review_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.review_table.setWordWrap(True)
+        self.review_table.setAlternatingRowColors(True)
+        self.review_table.verticalHeader().hide()
+        header = self.review_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.sectionResized.connect(lambda *_: self.review_table.resizeRowsToContents())
+        splitter.addWidget(self.review_table)
+        splitter.setChildrenCollapsible(False)
+        splitter.setSizes([400, 700])
+        box.addWidget(splitter, 1)
+        self.confirm_fields = QCheckBox(
+            "I reviewed the photo and confirm the final field values or marked unreadable fields."
+        )
+        box.addWidget(self.confirm_fields)
+        return page
 
     def _receipt_page(self):
         page = QWidget()
@@ -248,39 +332,144 @@ class KtpIntakeDialog(QDialog):
         self.message.clear()
         self.back.setVisible(0 < step < 4)
         self.next.setVisible(step < 4)
-        self.next.setText("Submit case" if step == 3 else "Continue")
+        self.next.setText(
+            {
+                1: "Run OCR and review",
+                2: "Continue to confirmation",
+                3: "Submit for admin review",
+            }.get(step, "Continue")
+        )
 
     def _advance(self):
         step = self.pages.currentIndex()
+        if self.worker is not None:
+            return
         try:
             if step == 0 and (not self.country.currentIndex() or not self.document.currentIndex()):
                 raise ValueError("Select Indonesia and the KTP-el WNI document.")
-            if step >= 1:
-                form = validate_fields(*self._values())
-            if step >= 2 and (self.attachment is None or not self.confirm_side.isChecked()):
+            if step >= 1 and (self.attachment is None or not self.confirm_side.isChecked()):
                 raise ValueError("Add and confirm the photo showing the portrait and NIK.")
+            if step == 1:
+                data, sha = self.attachment
+                if self.extraction is not None and self.scan_sha == sha:
+                    self._show_step(2)
+                else:
+                    self._run(partial(self._extract, data, sha), self._show_extraction, ocr=True)
+                return
+            if step >= 2:
+                if self.extraction is None or self.scan_sha != self.attachment[1]:
+                    self._show_step(1)
+                    raise ValueError("Run OCR on the current photo first.")
+                form = validate_fields(*self._values())
+            if step == 3 and not self.confirm_fields.isChecked():
+                raise ValueError("Confirm that you reviewed the fields before submitting.")
         except FieldError as exc:
-            self._show_step(1)
-            self.address_options.get(exc.key, self.inputs[exc.key]).setFocus()
+            self._show_step(2)
+            self.inputs[exc.key].setFocus()
             self.message.setText(str(exc))
             return
         except ValueError as exc:
             self.message.setText(str(exc))
             return
         if step == 2:
-            self.review_photo.setPixmap(self.preview.pixmap())
-            self.review_fields.setText(
-                "\n".join(
-                    f"{field.label}: {form[field.key]['value'] or form[field.key]['state']}"
-                    for field in FIELDS
-                )
-            )
+            self._populate_review_table(form)
+            self.confirm_fields.setChecked(False)
         if step == 3:
             data, sha = self.attachment
             values, states = self._values()
             self._run(partial(self._submit, values, states, data, sha), self._show_receipt)
         else:
             self._show_step(step + 1)
+
+    def _populate_review_table(self, form):
+        self.review_table.setRowCount(len(FIELDS))
+        for row, field in enumerate(FIELDS):
+            entry = form[field.key]
+            value = entry["value"] or entry["state"]
+            check = self.extraction.get("fields", {}).get(field.key, {})
+            changed = (
+                entry["value"] != self.prefilled.get(field.key) or entry["state"] in ADDRESS_STATES
+            )
+            if changed:
+                status = "Edited / marked"
+            elif check.get("status") == OCR_ONLY and entry["value"]:
+                status = "OCR suggestion"
+            elif check.get("status") == NO_VALUE:
+                status = "No value detected"
+            else:
+                status = "Check manually"
+            for col, text in enumerate((field.label, value, status)):
+                item = QTableWidgetItem(text)
+                if col == 2 and status in {"Check manually", "Edited / marked"}:
+                    item.setForeground(
+                        QColor("#f4cb75")
+                        if self.palette().base().color().lightness() < 128
+                        else QColor("#946200")
+                    )
+                self.review_table.setItem(row, col, item)
+        self.review_table.resizeRowsToContents()
+
+    def _extract(self, data, sha, cancel, progress):
+        empty = {field.key: {"state": "not supplied", "value": None} for field in FIELDS}
+        return sha, assess_saved_card(data, empty, use_rapid=True, progress=progress)
+
+    @staticmethod
+    def _suggestion(field, check):
+        value = check.get("display_value") or check.get("value")
+        if not isinstance(value, str) or not value.strip():
+            return ""
+        if field.key == "gender":
+            normalized = check.get("normalized")
+            if normalized == "laki laki":
+                return "Laki-laki"
+            if normalized == "perempuan":
+                return "Perempuan"
+            return ""
+        return value
+
+    def _show_extraction(self, result):
+        sha, extraction = result
+        if self.attachment is None or self.attachment[1] != sha:
+            return
+        self.scan_sha, self.extraction = sha, extraction
+        self.prefilled = {}
+        self.scan_note.setText(
+            "OCR finished. Check all suggested values against the original photo. "
+            "Correct or clear any wrong text. Choose Not printed or Unreadable when appropriate. "
+            "Missing values are not guessed. "
+            + (extraction.get("engine") or "No OCR engine result; enter readable values manually.")
+        )
+        for field in FIELDS:
+            check = extraction.get("fields", {}).get(field.key, {})
+            suggested = self._suggestion(field, check)
+            self.prefilled[field.key] = suggested or None
+            widget = self.inputs[field.key]
+            if self.revision is None:
+                self.address_options[field.key].setCurrentIndex(0)
+                if isinstance(widget, QComboBox):
+                    widget.setCurrentText(suggested)
+                else:
+                    widget.setText(suggested)
+            hint = self.field_hints[field.key]
+            score = check.get("ocr_confidence")
+            score_text = f"{score:.2f}%" if isinstance(score, (float, int)) else "—"
+            dark = self.palette().base().color().lightness() < 128
+            if suggested and check.get("status") == OCR_ONLY:
+                hint.setText(score_text if score_text != "—" else "Read")
+                hint.setStyleSheet("color: " + ("#62d9a1" if dark else "#16794b"))
+            elif check.get("status") == NO_VALUE:
+                hint.setText("No value")
+                hint.setStyleSheet("color: " + ("#a4b3c6" if dark else "#697586"))
+            else:
+                hint.setText("Review" + (f" · {score_text}" if score_text != "—" else ""))
+                hint.setStyleSheet("color: " + ("#f4cb75" if dark else "#946200"))
+            hint.setToolTip(
+                (check.get("reason") or "Check against original photo")
+                + "\nOCR recognition score, not authenticity."
+            )
+        self.field_scroll.verticalScrollBar().setValue(0)
+        self.ocr_progress.update_stage(100, "OCR review form ready.")
+        self._show_step(2)
 
     def _choose_photo(self):
         filename, _ = QFileDialog.getOpenFileName(
@@ -292,6 +481,12 @@ class KtpIntakeDialog(QDialog):
 
     def _clear_photo(self):
         self.attachment = None
+        self.extraction = None
+        self.scan_sha = None
+        self.prefilled = {}
+        self.confirm_fields.setChecked(False)
+        self.field_photo.show_empty()
+        self.review_photo.show_empty()
         self.preview.setText("No photo selected")
         self.confirm_side.setChecked(False)
         self.confirm_side.setEnabled(False)
@@ -300,6 +495,12 @@ class KtpIntakeDialog(QDialog):
     def _show_photo(self, result):
         data, asset = result
         self.attachment = data, asset.sha256
+        self.field_photo.set_asset(asset)
+        self.review_photo.set_asset(asset)
+        self.extraction = None
+        self.scan_sha = None
+        self.prefilled = {}
+        self.confirm_fields.setChecked(False)
         image = QImage(
             asset.bgr.data,
             asset.width,
@@ -314,12 +515,17 @@ class KtpIntakeDialog(QDialog):
         self.confirm_side.setEnabled(True)
         self.remove.setEnabled(True)
 
-    def _run(self, job, done):
+    def _run(self, job, done, *, ocr=False):
         self.message.setText("Working…")
         self.pages.setEnabled(False)
         self.back.setEnabled(False)
         self.next.setEnabled(False)
-        self.worker = Worker(job, self)
+        self.worker = Worker(job, self, reports_progress=ocr)
+        if ocr:
+            self.ocr_progress.begin()
+            self.worker.progress.connect(
+                self.ocr_progress.update_stage, Qt.ConnectionType.QueuedConnection
+            )
         self.worker.succeeded.connect(done, Qt.ConnectionType.QueuedConnection)
         self.worker.failed.connect(self.message.setText, Qt.ConnectionType.QueuedConnection)
         self.worker.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
@@ -329,6 +535,7 @@ class KtpIntakeDialog(QDialog):
         self.worker.wait()
         self.worker.deleteLater()
         self.worker = None
+        self.ocr_progress.finish()
         self.pages.setEnabled(True)
         self.back.setEnabled(True)
         self.next.setEnabled(True)
@@ -336,7 +543,39 @@ class KtpIntakeDialog(QDialog):
             self.message.clear()
 
     def _submit(self, values, states, data, sha, cancel):
-        assessment = assess_card(data, values, states)
+        if self.extraction is None or sha != self.scan_sha:
+            raise ValueError("Run OCR on the current photo before submitting.")
+        form = validate_fields(values, states)
+        # Compare against the immutable pre-review extraction, never use form data to OCR.
+        checks = self.extraction.get("fields", {})
+        readings, evidence = {}, {}
+        for key, check in checks.items():
+            if check.get("value") is not None and isinstance(check.get("confidence"), (int, float)):
+                readings[key] = [(check["value"], check["confidence"])]
+            if check.get("evidence"):
+                evidence[key] = check["evidence"]
+        assessment = compare_fields(
+            form, readings, engine=self.extraction.get("engine"), evidence=evidence
+        )
+        for field in FIELDS:
+            key = field.key
+            original = checks.get(key, {})
+            compared = assessment["fields"][key]
+            if original.get("value") is None and original.get("candidates"):
+                compared.update(deepcopy(original))
+                compared["status"] = UNCERTAIN
+            compared["initial_ocr_status"] = original.get("status")
+            compared["initial_suggestion"] = self.prefilled.get(key)
+            compared["user_changed"] = (
+                form[key]["value"] != self.prefilled.get(key)
+                or form[key]["state"] in ADDRESS_STATES
+            )
+        assessment["workflow"] = "ocr_first_user_confirmed"
+        assessment["source_image_sha256"] = sha
+        assessment["initial_ocr_note"] = self.extraction.get("note")
+        assessment["note"] = (
+            "User reviewed OCR suggestions. Final values and original OCR evidence are retained for independent admin review."
+        )
         try:
             self.repository.submit(
                 self.case_id,
@@ -346,6 +585,7 @@ class KtpIntakeDialog(QDialog):
                 sha,
                 ocr=assessment,
                 expected_revision=self.revision,
+                confirmed_review=True,
             )
             return self.repository.receipt(self.case_id)
         except (sqlite3.Error, OSError) as exc:
@@ -353,8 +593,8 @@ class KtpIntakeDialog(QDialog):
 
     def _show_receipt(self, receipt: SubmissionReceipt):
         self._show_step(4)
-        self.review_photo.clear()
-        self.review_fields.clear()
+        self.review_photo.show_empty()
+        self.review_table.setRowCount(0)
         returned = receipt.status == RETURNED
         self.returned = receipt if returned else None
         self.edit_returned.setVisible(returned)
@@ -384,7 +624,7 @@ class KtpIntakeDialog(QDialog):
         self.revision = self.returned.revision
         self._show_step(1)
         self.message.setText(
-            "Correct the indicated fields or replace the photo, then submit again."
+            "Run OCR again on this photo, or replace it. Previously submitted values will remain editable."
         )
 
     def _find_returned(self):
@@ -442,7 +682,7 @@ class KtpIntakeDialog(QDialog):
                 entry.clear()
         for choice in self.address_options.values():
             choice.setCurrentIndex(0)
-        self._show_step(1)
+        self._show_step(0)
 
     def _tab_changed(self, index):
         if index == 1:

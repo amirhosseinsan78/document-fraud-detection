@@ -1,26 +1,40 @@
 """Local single-admin review of submitted KTP-el cases."""
 
+import math
 import sqlite3
 from functools import partial
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
+    QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
-    QSplitter,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from euroid_forensics.domain.ktp_intake import FIELDS
 from euroid_forensics.image_processing.loading import decode_image
-from euroid_forensics.ocr.ktp import MATCH, MISMATCH, UNCERTAIN, assess_saved_card
+from euroid_forensics.ocr.ktp import (
+    FORMAT_MATCH,
+    MATCH,
+    MISMATCH,
+    NO_VALUE,
+    OCR_ONLY,
+    UNCERTAIN,
+    assess_saved_card,
+)
 from euroid_forensics.storage.case_repository import (
     APPROVED,
     MAX_DECISION_REASON,
@@ -31,6 +45,7 @@ from euroid_forensics.storage.case_repository import (
     CaseReview,
 )
 from euroid_forensics.ui.image_view import ImageView
+from euroid_forensics.ui.ocr_progress import OcrProgress
 from euroid_forensics.ui.worker import Worker
 
 
@@ -41,8 +56,11 @@ class CaseReviewDialog(QDialog):
         self.case_id = case_id
         self.case = None
         self.worker = None
+        self.comparison = {}
+        self.admin_result = None
         self.setWindowTitle("Review KTP-el case")
-        self.resize(1040, 700)
+        self.resize(1100, 760)
+        self.setMinimumWidth(760)
         box = QVBoxLayout(self)
         self.case_header = QLabel("Loading case…")
         self.case_header.setTextFormat(Qt.TextFormat.PlainText)
@@ -50,26 +68,63 @@ class CaseReviewDialog(QDialog):
         self.case_header.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         box.addWidget(self.case_header)
 
-        side_by_side = QSplitter()
+        self.tabs = QTabWidget()
+        preview = QWidget()
+        preview_layout = QVBoxLayout(preview)
         self.card = ImageView()
         self.card.setAccessibleName("Submitted card photo. Drag to pan and scroll to zoom.")
-        side_by_side.addWidget(self.card)
-        self.form = QTableWidget(0, 4)
+        preview_layout.addWidget(self.card, 1)
+        tools = QHBoxLayout()
+        self.select_region = QCheckBox("Select card area for OCR")
+        self.select_region.toggled.connect(self.card.set_selection_mode)
+        tools.addWidget(self.select_region)
+        fit = QPushButton("Fit image")
+        fit.clicked.connect(self.card.fit_image)
+        tools.addWidget(fit)
+        clear = QPushButton("Clear selection")
+        clear.clicked.connect(lambda: self.card.set_region(None))
+        tools.addWidget(clear)
+        tools.addStretch()
+        preview_layout.addLayout(tools)
+        self.tabs.addTab(preview, "Document Preview")
+
+        self.form = QTableWidget(0, 6)
         self.form.setAccessibleName("Comparison of submitted card fields with OCR")
         self.form.setHorizontalHeaderLabels(
-            ["Field", "Submitted value", "Read from photo", "Comparison"]
+            [
+                "Field",
+                "Submitted value",
+                "Read from photo",
+                "Comparison",
+                "OCR Confidence",
+                "Field score",
+            ]
         )
         self.form.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.form.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.ResizeToContents
-        )
-        self.form.horizontalHeader().setStretchLastSection(True)
-        self.form.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        self.form.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        side_by_side.addWidget(self.form)
-        side_by_side.setStretchFactor(0, 1)
-        side_by_side.setStretchFactor(1, 1)
-        box.addWidget(side_by_side, 1)
+        self.form.setWordWrap(True)
+        self.form.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.form.cellDoubleClicked.connect(self._open_field_details)
+        self.form.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.form.setAlternatingRowColors(True)
+        self.form.verticalHeader().hide()
+        header = self.form.horizontalHeader()
+        header.setMinimumSectionSize(75)
+        for column in (0, 1, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        for column in (4, 5):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.sectionResized.connect(self._resize_table_rows)
+        self.tabs.addTab(self.form, "OCR Comparison")
+        self.tabs.currentChanged.connect(self._resize_table_rows)
+        self.result_source = QComboBox()
+        self.result_source.setAccessibleName("OCR result source")
+        self.result_source.currentIndexChanged.connect(self._change_result_source)
+        box.addWidget(self.result_source)
+        box.addWidget(self.tabs, 1)
+        self.field_details = QPushButton("View selected field · OCR evidence")
+        self.field_details.setAutoDefault(False)
+        self.field_details.clicked.connect(lambda: self._open_field_details(self.form.currentRow()))
+        box.addWidget(self.field_details)
 
         self.ocr_details = QLabel()
         self.ocr_details.setTextFormat(Qt.TextFormat.PlainText)
@@ -79,6 +134,8 @@ class CaseReviewDialog(QDialog):
         self.ocr_button.setAutoDefault(False)
         self.ocr_button.clicked.connect(self._check_saved_photo)
         box.addWidget(self.ocr_button)
+        self.ocr_progress = OcrProgress(self)
+        box.addWidget(self.ocr_progress)
 
         self.details = QLabel()
         self.details.setTextFormat(Qt.TextFormat.PlainText)
@@ -132,11 +189,23 @@ class CaseReviewDialog(QDialog):
         for row, field in enumerate(FIELDS):
             entry = case.fields.get(field.key)
             value = (entry.get("value") or entry.get("state")) if isinstance(entry, dict) else None
+            if value is None and not field.required:
+                value = "not supplied"
             self.form.setItem(row, 0, QTableWidgetItem(field.label))
-            self.form.setItem(row, 1, QTableWidgetItem(value if isinstance(value, str) else "—"))
+            submitted = QTableWidgetItem(value if isinstance(value, str) else "—")
+            submitted.setToolTip(submitted.text())
+            self.form.setItem(row, 1, submitted)
+        self.admin_result = case.admin_ocr
+        self.result_source.blockSignals(True)
+        self.result_source.clear()
+        self.result_source.addItem("Submission OCR · original user-review evidence", "submission")
+        if self.admin_result is not None:
+            self.result_source.addItem("Admin OCR · independent recheck", "admin")
+            self.result_source.setCurrentIndex(1)
+        self.result_source.blockSignals(False)
         self._show_comparison(
-            case.admin_ocr if case.admin_ocr is not None else case.ocr,
-            admin_run=case.admin_ocr is not None,
+            self.admin_result if self.admin_result is not None else case.ocr,
+            admin_run=self.admin_result is not None,
         )
         if asset is None:
             self.card.scene().clear()
@@ -153,18 +222,87 @@ class CaseReviewDialog(QDialog):
             decision = f"Decision saved (UTC): {case.decided_at}\nReason: {case.reason or '—'}"
             self.details.setText("\n".join(filter(None, (self.details.text(), decision))))
 
+    def _change_result_source(self, index):
+        if self.case is None or index < 0:
+            return
+        admin = self.result_source.itemData(index) == "admin"
+        result = self.admin_result if admin else self.case.ocr
+        self._show_comparison(result or {}, admin_run=admin)
+
+    def _resize_table_rows(self, *args):
+        self.form.resizeRowsToContents()
+
     def _show_comparison(self, comparison, *, admin_run):
+        self.comparison = comparison
         checks = comparison.get("fields", {})
         for row, field in enumerate(FIELDS):
             check = checks.get(field.key, {})
-            self.form.setItem(row, 2, QTableWidgetItem(str(check.get("value") or "—")))
+            read_value = str(check.get("display_value") or check.get("value") or "—")
+            read_item = QTableWidgetItem(read_value)
+            alternatives = check.get("candidates") or []
+            if not check.get("value") and alternatives:
+                read_item.setText(" / ".join(str(item["value"]) for item in alternatives))
+                read_item.setToolTip("Conflicting OCR candidates; review the original photo.")
+            else:
+                read_item.setToolTip(read_value)
+            self.form.setItem(row, 2, read_item)
+            original = self.case.ocr.get("fields", {}).get(field.key, {}) if self.case else {}
+            submitted_item = self.form.item(row, 1)
+            if submitted_item is not None and "user_changed" in original:
+                initial = original.get("initial_suggestion") or "—"
+                changed = (
+                    "Edited / marked by user"
+                    if original["user_changed"]
+                    else "Unchanged from suggestion"
+                )
+                submitted_item.setToolTip(
+                    f"{submitted_item.text()}\nInitial OCR suggestion: {initial}\n{changed}"
+                )
             status = check.get("status", "Not checked")
             result_item = QTableWidgetItem(status)
-            if status in {MISMATCH, UNCERTAIN}:
+            colors = {
+                MATCH: ("#16794b", "#62d9a1"),
+                FORMAT_MATCH: ("#16794b", "#62d9a1"),
+                OCR_ONLY: ("#175cd3", "#86c5ff"),
+                MISMATCH: ("#b42318", "#ff8888"),
+                UNCERTAIN: ("#946200", "#f4cb75"),
+                NO_VALUE: ("#697586", "#a4b3c6"),
+            }
+            if status in colors:
+                dark = self.form.palette().base().color().lightness() < 128
+                result_item.setForeground(QColor(colors[status][int(dark)]))
                 font = result_item.font()
                 font.setBold(True)
                 result_item.setFont(font)
+            if status == OCR_ONLY:
+                result_item.setToolTip(
+                    "Read from photo; not entered by the user. Not a verified comparison."
+                )
+            elif status == FORMAT_MATCH:
+                result_item.setToolTip(
+                    "Letters and numbers agree after limited address-format normalization. Check the original for ambiguous word boundaries."
+                )
+            if check.get("reason"):
+                result_item.setToolTip(check["reason"])
             self.form.setItem(row, 3, result_item)
+            for column, score, tip in (
+                (
+                    4,
+                    check.get("ocr_confidence"),
+                    "Recognition score of the extracted text. Not document authenticity.",
+                ),
+                (
+                    5,
+                    check.get("decision_score", check.get("confidence")),
+                    "Conservative decision score combining OCR and field assignment rules. Not a calibrated probability.",
+                ),
+            ):
+                score_item = QTableWidgetItem(
+                    f"{score:.2f}%" if isinstance(score, (int, float)) else "—"
+                )
+                score_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                score_item.setToolTip(tip)
+                self.form.setItem(row, column, score_item)
         self.form.resizeRowsToContents()
         note = comparison.get("note")
         if not note and checks:
@@ -174,15 +312,109 @@ class CaseReviewDialog(QDialog):
             note = f"{matched} matched · {different} different · {uncertain} for manual review"
         self.ocr_details.setText(
             ("Admin OCR · " if admin_run else "")
+            + (f"{comparison['engine']} · " if comparison.get("engine") else "")
             + (note or "No saved OCR result. Run OCR on the saved photo to compare fields.")
         )
 
+    def _open_field_details(self, row, _column=0):
+        if not 0 <= row < len(FIELDS):
+            return
+        field = FIELDS[row]
+        check = self.comparison.get("fields", {}).get(field.key, {})
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"OCR evidence · {field.label}")
+        dialog.resize(720, 530)
+        layout = QVBoxLayout(dialog)
+        summary = QPlainTextEdit()
+        summary.setReadOnly(True)
+        submitted = self.form.item(row, 1)
+        lines = [
+            f"Submitted: {submitted.text() if submitted else '—'}",
+            f"Raw OCR: {check.get('value') or '—'}",
+            f"Display value: {check.get('display_value') or check.get('value') or '—'}",
+            f"OCR confidence: {check.get('ocr_confidence')}",
+            f"Field score: {check.get('decision_score', check.get('confidence'))}",
+            f"Normalized for comparison: {check.get('normalized') or '—'}",
+            f"Result: {check.get('status', 'Not checked')}",
+            f"Reason: {check.get('reason') or '—'}",
+        ]
+        if self.case:
+            original = self.case.ocr.get("fields", {}).get(field.key, {})
+            if "user_changed" in original:
+                lines.extend(
+                    [
+                        f"Initial suggestion: {original.get('initial_suggestion') or '—'}",
+                        f"User edited or marked field: {'Yes' if original['user_changed'] else 'No'}",
+                        f"Original OCR status: {original.get('initial_ocr_status') or '—'}",
+                    ]
+                )
+        records = check.get("evidence") or []
+        for item in records:
+            score = item.get("confidence")
+            score_text = f"{score:.2f}%" if isinstance(score, (int, float)) else "—"
+            lines.append(
+                f"{item.get('engine', 'OCR')} · {score_text} · {item.get('assignment', '—')} · {item.get('value', '—')}"
+            )
+        if not records:
+            lines.append("No source coordinates stored. Run OCR again to collect evidence.")
+        summary.setPlainText("\n".join(lines))
+        layout.addWidget(summary, 1)
+        choices = QComboBox()
+        choices.setAccessibleName("OCR evidence reading")
+        layout.addWidget(choices)
+        image_label = QLabel("No source crop available for this reading.")
+        image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        image_label.setMinimumHeight(120)
+        layout.addWidget(image_label, 1)
+
+        def show_crop(index):
+            image_label.clear()
+            image_label.setText("No source crop available for this reading.")
+            if not 0 <= index < len(records) or self.card.asset is None:
+                return
+            bounds = records[index].get("box")
+            if not isinstance(bounds, list) or len(bounds) != 4:
+                return
+            if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in bounds):
+                return
+            asset = self.card.asset
+            x0, y0, x1, y1 = bounds
+            pad = max(4, (y1 - y0) * 0.35)
+            x0, y0 = max(0, math.floor(x0 - pad)), max(0, math.floor(y0 - pad))
+            x1, y1 = min(asset.width, math.ceil(x1 + pad)), min(asset.height, math.ceil(y1 + pad))
+            if x1 <= x0 or y1 <= y0:
+                return
+            crop = asset.bgr[y0:y1, x0:x1].copy()
+            h, w = crop.shape[:2]
+            image = QImage(crop.data, w, h, crop.strides[0], QImage.Format.Format_BGR888).copy()
+            pixmap = QPixmap.fromImage(image).scaled(
+                650,
+                210,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            image_label.setPixmap(pixmap)
+
+        for index, item in enumerate(records, 1):
+            choices.addItem(f"{index}. {item.get('engine', 'OCR')} · {item.get('assignment', '—')}")
+        choices.currentIndexChanged.connect(show_crop)
+        show_crop(choices.currentIndex())
+        close = QPushButton("Close")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.exec()
+
     def _check_saved_photo(self):
         if self.case is not None and self.worker is None:
-            self._run(partial(self._run_ocr, self.case), self._ocr_saved)
+            self._run(
+                partial(self._run_ocr, self.case, self.card.region), self._ocr_saved, ocr=True
+            )
 
-    def _run_ocr(self, case: CaseReview, cancel):
-        result = assess_saved_card(case.image, case.fields)
+    def _run_ocr(self, case: CaseReview, region, cancel, progress):
+        result = assess_saved_card(
+            case.image, case.fields, region=region, use_rapid=True, progress=progress
+        )
+        progress(97, "Saving OCR comparison…")
         try:
             self.repository.save_admin_ocr(case, result)
         except (sqlite3.Error, OSError) as exc:
@@ -190,7 +422,15 @@ class CaseReviewDialog(QDialog):
         return result
 
     def _ocr_saved(self, result):
+        self.admin_result = result
+        self.result_source.blockSignals(True)
+        if self.result_source.findData("admin") < 0:
+            self.result_source.addItem("Admin OCR · independent recheck", "admin")
+        self.result_source.setCurrentIndex(self.result_source.findData("admin"))
+        self.result_source.blockSignals(False)
         self._show_comparison(result, admin_run=True)
+        self.tabs.setCurrentWidget(self.form)
+        self.ocr_progress.update_stage(100, "OCR comparison saved.")
         self.message.setText("OCR comparison saved.")
 
     def _save(self):
@@ -219,9 +459,14 @@ class CaseReviewDialog(QDialog):
         self.reason.clear()
         self.message.clear()
 
-    def _run(self, job, done):
+    def _run(self, job, done, *, ocr=False):
         self.message.setText("Working…")
-        self.worker = Worker(job, self)
+        self.worker = Worker(job, self, reports_progress=ocr)
+        if ocr:
+            self.ocr_progress.begin()
+            self.worker.progress.connect(
+                self.ocr_progress.update_stage, Qt.ConnectionType.QueuedConnection
+            )
         self._update_controls()
         self.worker.succeeded.connect(done, Qt.ConnectionType.QueuedConnection)
         self.worker.failed.connect(self.message.setText, Qt.ConnectionType.QueuedConnection)
@@ -232,6 +477,7 @@ class CaseReviewDialog(QDialog):
         self.worker.wait()
         self.worker.deleteLater()
         self.worker = None
+        self.ocr_progress.finish()
         if self.message.text() == "Working…":
             self.message.clear()
         self._update_controls()
