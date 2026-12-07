@@ -5,6 +5,7 @@ from contextlib import closing
 
 import pytest
 from PIL import Image
+from PIL.ExifTags import IFD, Base
 from PySide6.QtCore import Qt, QTimer
 
 from euroid_forensics.image_processing.loading import MAX_BYTES
@@ -220,14 +221,14 @@ def test_admin_can_inspect_saved_photo_even_when_preview_is_unavailable(
     )
 
 
-def test_admin_can_refresh_a_report_saved_before_photo_quality_checks(qtbot, saved_case):
+def test_admin_can_refresh_a_report_saved_before_metadata_checks(qtbot, saved_case):
     repo, _, _ = saved_case
     case = repo.load_review("legacy-case")
     repo.save_forensics(
         case,
         "file",
         {
-            "version": 2,
+            "version": 3,
             "checks": [
                 ("File structure", "Readable", "Old container-only evidence."),
                 ("Learned tamper localization", "Not run", "No model configured."),
@@ -244,6 +245,38 @@ def test_admin_can_refresh_a_report_saved_before_photo_quality_checks(qtbot, sav
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 1)
     assert "Rerun" not in dialog.file_note.text()
     assert any(
-        name == "Sharpness" and status == "Consider retake"
+        name == "Capture time" and status == "Not available"
         for name, status, _ in repo.load_review("legacy-case").forensics["file"]["checks"]
     )
+
+
+def test_admin_displays_and_restores_stored_metadata_details(qtbot, saved_case):
+    repo, _, values = saved_case
+    photo = io.BytesIO()
+    exif = Image.Exif()
+    exif[Base.Orientation] = 6
+    exif[Base.Software] = "Synthetic Camera"
+    exif[IFD.Exif] = {Base.DateTimeOriginal: "2025:02:03 14:23:45"}
+    Image.new("RGB", (180, 100), "blue").save(photo, format="JPEG", exif=exif)
+    image = photo.getvalue()
+    repo.submit("metadata-case", values, {}, image, hashlib.sha256(image).hexdigest())
+    dialog = CaseReviewDialog(repo, "metadata-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.card.asset is not None)
+    dialog.tabs.setCurrentWidget(dialog.file_tab)
+    qtbot.mouseClick(dialog.forensics_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 0)
+
+    reopened = CaseReviewDialog(repo, "metadata-case")
+    qtbot.addWidget(reopened)
+    qtbot.waitUntil(lambda: reopened.worker is None and "Saved report" in reopened.file_note.text())
+    for panel in (dialog, reopened):
+        for name, evidence in (
+            ("Image orientation", "Rotate 90° clockwise"),
+            ("Capture time", "2025-02-03 14:23:45"),
+            ("Software metadata", "Synthetic Camera"),
+        ):
+            [match] = panel.forensics_table.findItems(name, Qt.MatchFlag.MatchExactly)
+            assert panel.forensics_table.item(match.row(), 1).text() == "Observed"
+            assert evidence in panel.forensics_table.item(match.row(), 2).text()

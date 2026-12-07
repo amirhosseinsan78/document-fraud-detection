@@ -5,6 +5,8 @@ import cv2
 import numpy as np
 import pytest
 from PIL import Image
+from PIL.ExifTags import IFD, Base
+from PIL.PngImagePlugin import PngInfo
 
 from euroid_forensics.fraud_detection.provenance import inspect_file
 from euroid_forensics.image_processing.loading import decode_image
@@ -26,6 +28,82 @@ def test_local_file_observations_never_assert_authenticity(format):
     assert checks["File structure"] == "Readable"
     assert "Learned tamper localization" not in checks
     assert checks["Signed provenance (C2PA)"] == "Not run"
+    for name in ("EXIF metadata", "Image orientation", "Capture time", "Software metadata"):
+        assert checks[name] == "Not available"
+    assert "Review" not in checks.values()
+
+
+@pytest.mark.parametrize("format", ["JPEG", "PNG"])
+def test_file_checks_report_embedded_orientation_capture_time_and_software(format):
+    exif = Image.Exif()
+    exif[Base.Orientation] = 6
+    exif[Base.Software] = "Synthetic Camera 2.0"
+    exif[Base.DateTime] = "2025:02:04 15:20:00"
+    exif[IFD.Exif] = {
+        Base.DateTimeOriginal: "2025:02:03 14:23:45",
+        Base.OffsetTimeOriginal: "+07:00",
+        Base.BodySerialNumber: "PRIVATE-SERIAL-123",
+    }
+    data = image_bytes(format, exif=exif)
+    report = inspect_file(data, hashlib.sha256(data).hexdigest())
+    checks = {name: (status, evidence) for name, status, evidence in report["checks"]}
+
+    assert checks["EXIF metadata"][0] == "Present"
+    assert checks["Image orientation"] == ("Observed", "Rotate 90° clockwise (stored value 6).")
+    assert checks["Capture time"][0] == "Observed"
+    assert "EXIF DateTimeOriginal: 2025-02-03 14:23:45" in checks["Capture time"][1]
+    assert "UTC+07:00" in checks["Capture time"][1]
+    assert checks["Software metadata"][0] == "Observed"
+    assert "EXIF Software: Synthetic Camera 2.0" in checks["Software metadata"][1]
+    assert "PRIVATE-SERIAL-123" not in repr(report)
+    assert "2025-02-04" not in repr(report)
+
+
+def test_file_checks_use_png_software_without_exif_and_bound_its_display():
+    info = PngInfo()
+    info.add_text("Software", "PNG\nEditor " + "x" * 130)
+    info.add_text("Creation Time", "2025-02-03 14:23:45")
+    data = image_bytes("PNG", pnginfo=info)
+    report = inspect_file(data, hashlib.sha256(data).hexdigest())
+    checks = {name: (status, evidence) for name, status, evidence in report["checks"]}
+
+    assert checks["EXIF metadata"][0] == "Not available"
+    assert checks["Capture time"][0] == "Not available"
+    status, evidence = checks["Software metadata"]
+    assert status == "Observed"
+    assert evidence.startswith("PNG Software: PNG Editor ")
+    assert "…" in evidence
+    assert "\n" not in evidence
+    assert "x" * 130 not in evidence
+
+
+@pytest.mark.parametrize(
+    "recorded_time, expected_status, expected_evidence",
+    [
+        ("2025:02:03 14:23:45", "Observed", "No usable UTC offset"),
+        ("2025:02:31 14:23:45", "Not available", "could not be read"),
+        ("    :  :     :  :  ", "Not available", "could not be read"),
+        (None, "Not available", "No EXIF DateTimeOriginal"),
+    ],
+)
+def test_file_checks_do_not_infer_capture_time_or_timezone(
+    recorded_time, expected_status, expected_evidence
+):
+    exif = Image.Exif()
+    exif[Base.Orientation] = 9
+    exif[Base.DateTime] = "2025:02:04 15:20:00"
+    if recorded_time is not None:
+        exif[IFD.Exif] = {Base.DateTimeOriginal: recorded_time}
+    data = image_bytes(exif=exif)
+    report = inspect_file(data, hashlib.sha256(data).hexdigest())
+    checks = {name: (status, evidence) for name, status, evidence in report["checks"]}
+
+    assert checks["File structure"][0] == "Readable"
+    assert checks["Image orientation"][0] == "Not available"
+    assert checks["Capture time"][0] == expected_status
+    assert expected_evidence in checks["Capture time"][1]
+    assert "2025-02-04" not in repr(report)
+    assert all(status != "Review" for status, _ in checks.values())
 
 
 def test_changed_snapshot_and_invalid_file():
@@ -66,6 +144,7 @@ def test_file_checks_reject_bad_png_chunk_checksum_even_if_pixels_decode():
         name == "File structure" and status == "Review" for name, status, _ in report["checks"]
     )
     assert not any(name in {"Sharpness", "Lighting", "Contrast"} for name, _, _ in report["checks"])
+    assert not any(name == "EXIF metadata" for name, _, _ in report["checks"])
 
 
 @pytest.mark.parametrize(

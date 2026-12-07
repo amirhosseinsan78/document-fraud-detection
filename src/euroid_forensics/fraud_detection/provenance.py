@@ -8,9 +8,10 @@ from euroid_forensics.image_processing.loading import (
     open_supported_image,
     verify_image_container,
 )
+from euroid_forensics.image_processing.metadata import metadata_checks
 from euroid_forensics.image_processing.quality import assess_quality
 
-FILE_CHECK_VERSION = 3
+FILE_CHECK_VERSION = 4
 PHOTO_QUALITY_RETAKE = "Consider retake"
 
 
@@ -51,25 +52,10 @@ def inspect_file(
                 ("File format", "Observed", f"{image.format} · {image.width} × {image.height} px")
             )
             image.load()
-            exif = image.getexif()
-            checks.extend(
-                [
-                    (
-                        "EXIF metadata",
-                        "Present" if exif else "Not available",
-                        "Unsigned metadata is contextual information, not proof of provenance.",
-                    ),
-                    (
-                        "Software metadata",
-                        "Present"
-                        if exif.get(305) or image.info.get("Software")
-                        else "Not available",
-                        "Software metadata may reflect normal processing or editing; it does not establish tampering.",
-                    ),
-                ]
-            )
+            metadata = metadata_checks(image)
         # Container verification can check data (such as PNG checksums) that load ignores.
         verify_image_container(data)
+        checks.extend(metadata)
         checks.append(("File structure", "Readable", "Container verified and all pixels decoded."))
     except ValueError as exc:
         checks.append(("File structure", "Review", str(exc)))

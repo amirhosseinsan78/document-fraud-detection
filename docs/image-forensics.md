@@ -17,6 +17,12 @@ observation and gives a concrete capture suggestion. The measurements use the wh
 including the background, and use provisional thresholds. Retake requests are an admin
 decision. Rerun a previously saved file report to add the quality results.
 
+The metadata rows display the stored orientation, EXIF capture time and its UTC offset
+when available, and the software label from EXIF or PNG. Missing or unreadable values are
+reported as observations. Capture time comes from `DateTimeOriginal`, with no time zone
+inferred from the workstation or file dates. The report displays these selected fields
+without including EXIF GPS coordinates or camera serial numbers.
+
 ## Candidate tools
 
 - DiffNet (ECCV 2026): document manipulation localization; evaluate published code/weights and license before installing: https://github.com/Mohamed-Dhouib/DiffNet and https://doi.org/10.1007/978-3-032-37196-6_7 . Retrieved release documentation was inconsistent across snapshots; verify actual release contents.
