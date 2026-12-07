@@ -2,13 +2,15 @@
 
 import json
 import sqlite3
+import zlib
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from euroid_forensics.domain.ktp_intake import PROFILE, PROFILE_REVISION, validate_fields
-from euroid_forensics.image_processing.loading import MAX_BYTES
+from euroid_forensics.fraud_detection.map_cache import pack_map, unpack_map
+from euroid_forensics.image_processing.loading import MAX_BYTES, MAX_PIXELS
 from euroid_forensics.ocr.ktp import MISMATCH
 
 PENDING = "Pending review"
@@ -33,6 +35,7 @@ class CaseReview:
     revision: int
     ocr: dict
     admin_ocr: dict | None
+    forensics: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -52,7 +55,7 @@ class CaseRepository:
         conn = sqlite3.connect(self.path, timeout=5)
         try:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > 4:
+            if version > 6:
                 raise ValueError("The case database was created by a newer application version.")
             conn.execute("PRAGMA foreign_keys = ON")
             if version < 4:
@@ -90,6 +93,26 @@ class CaseRepository:
                         "ocr_json TEXT NOT NULL, PRIMARY KEY (case_id, revision))"
                     )
                     conn.execute("PRAGMA user_version = 4")
+            if version < 5:
+                with conn:
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS ktp_forensics ("
+                        "case_id TEXT NOT NULL REFERENCES ktp_cases(id), revision INTEGER NOT NULL, "
+                        "kind TEXT NOT NULL, source_sha256 TEXT NOT NULL, report_json TEXT NOT NULL, "
+                        "PRIMARY KEY (case_id, revision, kind))"
+                    )
+                    conn.execute("PRAGMA user_version = 5")
+            if version < 6:
+                with conn:
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS ktp_forensic_maps ("
+                        "case_id TEXT NOT NULL REFERENCES ktp_cases(id), revision INTEGER NOT NULL, "
+                        "source_sha256 TEXT NOT NULL, model TEXT NOT NULL, checkpoint_sha256 TEXT NOT NULL, "
+                        "kind TEXT NOT NULL, height INTEGER NOT NULL, width INTEGER NOT NULL, "
+                        "payload BLOB NOT NULL, digest TEXT NOT NULL, "
+                        "PRIMARY KEY(case_id, revision, model, kind))"
+                    )
+                    conn.execute("PRAGMA user_version = 6")
             return conn
         except Exception:
             conn.close()
@@ -192,6 +215,15 @@ class CaseRepository:
                 "WHERE c.id = ?",
                 (MAX_BYTES, case_id),
             ).fetchone()
+            forensic_rows = (
+                conn.execute(
+                    "SELECT kind, report_json FROM ktp_forensics WHERE case_id = ? "
+                    "AND revision = ? AND source_sha256 = ? AND length(report_json) <= 65536",
+                    (case_id, row[9], row[6]),
+                ).fetchall()
+                if row is not None
+                else []
+            )
         if row is None:
             raise ValueError("This case is no longer available.")
         try:
@@ -206,6 +238,7 @@ class CaseRepository:
             *row[5:-2],
             _read_ocr(row[-2]),
             _read_ocr(row[-1]) if row[-1] is not None else None,
+            {kind: _read_forensics(raw) for kind, raw in forensic_rows},
         )
 
     def save_admin_ocr(self, case: CaseReview, result: dict) -> None:
@@ -221,6 +254,85 @@ class CaseRepository:
             )
             if saved.rowcount != 1:
                 raise ValueError("This case has changed. Reopen it before running OCR again.")
+
+    def save_forensics(
+        self, case: CaseReview, kind: str, report: dict, *, results=(), shape=None
+    ) -> None:
+        """Save summary and optional quantized visual maps in one transaction."""
+        if kind not in {"file", "models"}:
+            raise ValueError("Unknown forensic report type.")
+        payload = json.dumps(report, ensure_ascii=False, allow_nan=False)
+        if len(payload) > 65536:
+            raise ValueError("Forensic report exceeds storage limit.")
+        maps = []
+        if kind == "models" and shape:
+            for result in results:
+                if result.get("status") != "Experimental result":
+                    continue
+                if result.get("source_sha256") != case.image_sha256:
+                    raise ValueError("Model result source does not match the reviewed image.")
+                for key in ("localization", "confidence_map"):
+                    if result.get(key) is not None:
+                        blob, digest = pack_map(result[key], shape)
+                        maps.append(
+                            (
+                                case.case_id,
+                                case.revision,
+                                case.image_sha256,
+                                result["model"],
+                                result["checkpoint_sha256"],
+                                key,
+                                *shape,
+                                blob,
+                                digest,
+                            )
+                        )
+        with closing(self._connect()) as conn, conn:
+            saved = conn.execute(
+                "INSERT INTO ktp_forensics (case_id, revision, kind, source_sha256, report_json) "
+                "SELECT id, revision, ?, image_sha256, ? FROM ktp_cases "
+                "WHERE id = ? AND revision = ? AND image_sha256 = ? "
+                "ON CONFLICT(case_id, revision, kind) DO UPDATE SET report_json = excluded.report_json, "
+                "source_sha256 = excluded.source_sha256",
+                (kind, payload, case.case_id, case.revision, case.image_sha256),
+            )
+            if saved.rowcount != 1:
+                raise ValueError("This case has changed. Reopen it before running forensics again.")
+            if kind == "models":
+                conn.execute(
+                    "DELETE FROM ktp_forensic_maps WHERE case_id = ? AND revision = ?",
+                    (case.case_id, case.revision),
+                )
+                conn.executemany(
+                    "INSERT INTO ktp_forensic_maps VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", maps
+                )
+
+    def restore_model_maps(self, case: CaseReview, results, shape):
+        """Only attach cached maps matching this revision, source, checkpoint and dimensions."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT model, checkpoint_sha256, kind, payload, digest FROM ktp_forensic_maps "
+                "WHERE case_id = ? AND revision = ? AND source_sha256 = ? "
+                "AND height = ? AND width = ? AND length(payload) <= ?",
+                (case.case_id, case.revision, case.image_sha256, *shape, MAX_PIXELS + 65536),
+            ).fetchall()
+        for result in results:
+            if (
+                result.get("status") != "Experimental result"
+                or result.get("source_sha256") != case.image_sha256
+            ):
+                continue
+            for model, checkpoint, kind, blob, digest in rows:
+                if (
+                    model == result.get("model")
+                    and checkpoint == result.get("checkpoint_sha256")
+                    and kind in {"localization", "confidence_map"}
+                ):
+                    try:
+                        result[kind] = unpack_map(blob, digest, shape)
+                    except (ValueError, zlib.error):
+                        continue
+        return results
 
     def record_decision(self, case_id: str, status: str, reason: str) -> None:
         if status not in {APPROVED, REJECTED, PHOTO_REQUESTED}:
@@ -261,3 +373,13 @@ def _read_ocr(raw):
     except (ValueError, TypeError, RecursionError):
         pass
     return {"note": "The saved OCR result is unavailable. Review the photo manually."}
+
+
+def _read_forensics(raw):
+    try:
+        value = json.loads(raw)
+        if isinstance(value, dict):
+            return value
+    except (ValueError, TypeError, RecursionError):
+        pass
+    return {}

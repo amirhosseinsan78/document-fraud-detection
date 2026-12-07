@@ -12,16 +12,20 @@ class Worker(QThread):
     failed = Signal(str)
     progress = Signal(int, str)
 
-    def __init__(self, job, parent=None, *, reports_progress=False):
+    def __init__(self, job, parent=None, *, reports_progress=False, reports_control=False):
         super().__init__(parent)
         self.cancel_event = Event()
+        self.pause_event = Event()
+        self.reports_control = reports_control
         self.job = job
         self.reports_progress = reports_progress
 
     def run(self):
         try:
             check_cancelled(self.cancel_event)
-            if self.reports_progress:
+            if self.reports_control:
+                result = self.job(self.cancel_event, self.progress.emit, self.pause_event)
+            elif self.reports_progress:
                 result = self.job(self.cancel_event, self.progress.emit)
             else:
                 result = self.job(self.cancel_event)

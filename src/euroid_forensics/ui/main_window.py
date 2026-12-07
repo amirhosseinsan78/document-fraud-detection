@@ -34,6 +34,7 @@ from euroid_forensics.synthetic import demo_assets
 from euroid_forensics.ui.image_view import ImageView
 from euroid_forensics.ui.ktp_intake import KtpIntakeDialog
 from euroid_forensics.ui.report_view import report_html
+from euroid_forensics.ui.resizable import dialog_workspace, scrollable_workspace
 from euroid_forensics.ui.theme import apply_theme
 from euroid_forensics.ui.worker import Worker
 
@@ -50,7 +51,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("EuroID Forensics · Preliminary Review")
         self.resize(1420, 920)
-        self.setMinimumSize(1050, 720)
+        self.setMinimumSize(480, 360)
         self.assets = {}
         self.report = None
         self.worker = None
@@ -68,7 +69,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(24, 20, 24, 12)
         layout.setSpacing(14)
-        self.setCentralWidget(central)
+        self.setCentralWidget(scrollable_workspace(central))
 
         header = QHBoxLayout()
         logo = QLabel("E / ID")
@@ -393,8 +394,7 @@ class MainWindow(QMainWindow):
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("Saved results · Local snapshots")
-        dialog.resize(1000, 700)
-        layout = QVBoxLayout(dialog)
+        layout = dialog_workspace(dialog, 1000, 700)
         layout.addWidget(
             QLabel(
                 "Saved snapshots contain findings and hashes, not source images. "

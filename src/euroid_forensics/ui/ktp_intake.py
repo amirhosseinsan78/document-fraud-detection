@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -52,6 +52,7 @@ from euroid_forensics.storage.case_repository import RETURNED, CaseRepository, S
 from euroid_forensics.ui.image_view import ImageView
 from euroid_forensics.ui.ktp_admin import CaseReviewDialog
 from euroid_forensics.ui.ocr_progress import OcrProgress
+from euroid_forensics.ui.resizable import dialog_workspace
 from euroid_forensics.ui.worker import Worker
 
 
@@ -105,8 +106,7 @@ class KtpIntakeDialog(QDialog):
         self.inputs = {}
         self.address_options = {}
         self.setWindowTitle("Indonesia KTP-el intake")
-        self.resize(1160, 760)
-        root = QVBoxLayout(self)
+        root = dialog_workspace(self, 1160, 760)
         root.setContentsMargins(20, 16, 20, 16)
         root.addWidget(_label("Local pilot workspace · Synthetic cases only"))
         self.tabs = QTabWidget()
@@ -169,7 +169,7 @@ class KtpIntakeDialog(QDialog):
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(_label("Original document · scroll to zoom, drag to pan"))
         viewer = ImageView(panel)
-        viewer.setMinimumSize(220, 220)
+        viewer.setMinimumSize(160, 120)
         layout.addWidget(viewer, 1)
         controls = QHBoxLayout()
         controls.addWidget(_button("−", lambda: viewer.zoom(1 / 1.25)))
@@ -241,8 +241,8 @@ class KtpIntakeDialog(QDialog):
         box = QVBoxLayout(page)
         box.addWidget(_label("Upload one JPG or PNG of the side with the portrait, name and NIK."))
         box.addWidget(_label("Keep all edges visible. Limit: 25 MiB and 24 megapixels."))
-        self.preview = _label("No photo selected")
-        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview = ImageView()
+        self.preview.setAccessibleName("Uploaded photo preview; scroll to zoom and drag to pan")
         box.addWidget(self.preview, 1)
         self.confirm_side = QCheckBox("This photo shows the portrait and NIK.")
         self.confirm_side.setEnabled(False)
@@ -487,7 +487,7 @@ class KtpIntakeDialog(QDialog):
         self.confirm_fields.setChecked(False)
         self.field_photo.show_empty()
         self.review_photo.show_empty()
-        self.preview.setText("No photo selected")
+        self.preview.show_empty()
         self.confirm_side.setChecked(False)
         self.confirm_side.setEnabled(False)
         self.remove.setEnabled(False)
@@ -501,17 +501,7 @@ class KtpIntakeDialog(QDialog):
         self.scan_sha = None
         self.prefilled = {}
         self.confirm_fields.setChecked(False)
-        image = QImage(
-            asset.bgr.data,
-            asset.width,
-            asset.height,
-            asset.bgr.strides[0],
-            QImage.Format.Format_BGR888,
-        )
-        preview = image.scaled(
-            560, 410, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-        )
-        self.preview.setPixmap(QPixmap.fromImage(preview))
+        self.preview.set_asset(asset)
         self.confirm_side.setEnabled(True)
         self.remove.setEnabled(True)
 

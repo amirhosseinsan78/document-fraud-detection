@@ -9,10 +9,13 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path, PureWindowsPath
 
 import numpy as np
 from PIL import Image
+
+from euroid_forensics.services import check_cancelled
 
 MODELS = ("DiffNet", "TruFor")
 _RUNTIME_KEYS = frozenset(
@@ -115,7 +118,7 @@ def _wsl_path(path):
     return "/mnt/" + value.drive[0].lower() + "/" + "/".join(value.parts[1:])
 
 
-def _diffnet(python, root, weights, source, out, shape):
+def _diffnet(python, root, weights, source, out, shape, *, control=None):
     script = root / "training" / "infer.py"
     settings = _model_settings("DiffNet")
     size = settings.get("INPUT_SIZE", "1536")
@@ -165,9 +168,9 @@ def _diffnet(python, root, weights, source, out, shape):
             "--device",
             device,
         ]
-        run = _invoke(command, script.parent, wsl=True)
+        run = _invoke(command, script.parent, wsl=True, **({"control": control} if control else {}))
     else:
-        run = _invoke(command, script.parent)
+        run = _invoke(command, script.parent, **({"control": control} if control else {}))
     match = re.search(r"\bimage_prob=([0-9.]+)", run.stdout)
     if not match:
         raise ValueError("DiffNet did not report an image score.")
@@ -178,7 +181,7 @@ def _diffnet(python, root, weights, source, out, shape):
     return _score(match.group(1)), localization, None
 
 
-def _trufor(python, root, weights, source, out, shape):
+def _trufor(python, root, weights, source, out, shape, *, control=None):
     script = root / "TruFor_train_test" / "test.py"
     target = out / "result.npz"
     gpu = _model_settings("TruFor").get("GPU", "0")
@@ -198,7 +201,7 @@ def _trufor(python, root, weights, source, out, shape):
         "TEST.MODEL_FILE",
         str(weights),
     ]
-    _invoke(command, script.parent)
+    _invoke(command, script.parent, **({"control": control} if control else {}))
     if target.stat().st_size > 250_000_000:
         raise ValueError("Model output exceeds size limit.")
     with np.load(target, allow_pickle=False) as result:
@@ -208,13 +211,15 @@ def _trufor(python, root, weights, source, out, shape):
     return score, localization, confidence
 
 
-def _invoke(command, cwd, *, wsl=False):
+def _invoke(command, cwd, *, wsl=False, control=None):
     if not wsl and not Path(command[1]).is_file():
         raise ValueError("Upstream inference entrypoint not found.")
     env = dict(os.environ)
     env["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
     env.setdefault("OMP_NUM_THREADS", "4")
     env.setdefault("MKL_NUM_THREADS", "4")
+    if control is not None:
+        return _controlled_invoke(command, cwd, env, wsl, control)
     return subprocess.run(
         command,
         env=env,
@@ -228,7 +233,89 @@ def _invoke(command, cwd, *, wsl=False):
     )
 
 
-def run_models(data, expected_sha256, *, cancel=None, progress=None):
+def _controlled_invoke(command, cwd, env, wsl, control):
+    cancel, pause, progress, stage = control
+    supervisor = Path(__file__).with_name("process_supervisor.py").resolve()
+    with tempfile.TemporaryDirectory(prefix="euroid-control-") as directory:
+        folder = Path(directory)
+        control_file = folder / "control"
+        status_file = folder / "status"
+        control_file.write_text("run:0", encoding="ascii")
+        if wsl:
+            index = command.index("--exec") + 2
+            wrapped = [*command[:index], _wsl_path(supervisor), _wsl_path(folder), *command[index:]]
+        else:
+            wrapped = [command[0], str(supervisor), str(folder), *command[1:]]
+        with tempfile.TemporaryFile() as log:
+            process = subprocess.Popen(
+                wrapped,
+                cwd=cwd,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            last_status = None
+            last_command = None
+            counter = 0
+            cancel_started = None
+            try:
+                while process.poll() is None:
+                    now = time.monotonic()
+                    requested = (
+                        "cancel" if cancel.is_set() else "pause" if pause.is_set() else "run"
+                    )
+                    if requested == "cancel" and cancel_started is None:
+                        cancel_started = now
+                    if requested != last_command or counter % 5 == 0:
+                        temporary = folder / "control.next"
+                        temporary.write_text(f"{requested}:{counter}", encoding="ascii")
+                        os.replace(temporary, control_file)
+                        last_command = requested
+                    try:
+                        status = status_file.read_text(encoding="ascii")
+                    except OSError:
+                        status = None
+                    if status != last_status and requested != "cancel" and progress:
+                        if status == "paused":
+                            progress(0, f"Paused · {stage}")
+                        elif status == "running":
+                            progress(0, f"Running {stage}…")
+                        last_status = status
+                    if cancel_started is not None and now - cancel_started > 35:
+                        raise ValueError("Model supervisor did not acknowledge cancellation.")
+                    time.sleep(0.2)
+                    counter += 1
+                check_cancelled(cancel)
+                if process.returncode:
+                    raise subprocess.CalledProcessError(process.returncode, command)
+                log.seek(0)
+                return subprocess.CompletedProcess(
+                    command, 0, stdout=log.read().decode("utf-8", errors="replace")
+                )
+            finally:
+                if process.poll() is None:
+                    # Stop lease renewal and request cancellation before closing the WSL launcher.
+                    try:
+                        control_file.write_text("cancel:final", encoding="ascii")
+                        process.wait(timeout=30)
+                    except (OSError, subprocess.TimeoutExpired):
+                        process.kill()
+                        process.wait()
+
+
+def _pause_between_models(cancel, pause, progress, stage):
+    if pause is None:
+        return
+    while pause.is_set():
+        check_cancelled(cancel)
+        if progress:
+            progress(0, f"Paused · {stage}")
+        cancel.wait(0.2)
+    check_cancelled(cancel)
+
+
+def run_models(data, expected_sha256, *, cancel=None, progress=None, pause=None):
     """Run explicitly configured local models on original file bytes.
 
     Maps stay in process memory. Scores are uncalibrated model observations.
@@ -246,6 +333,7 @@ def run_models(data, expected_sha256, *, cancel=None, progress=None):
     for index, name in enumerate(MODELS):
         if cancel is not None and cancel.is_set():
             break
+        _pause_between_models(cancel, pause, progress, name)
         if progress:
             progress(10 + index * 45, f"Checking {name} runtime…")
         try:
@@ -269,7 +357,16 @@ def run_models(data, expected_sha256, *, cancel=None, progress=None):
                 out = temp / "out"
                 out.mkdir()
                 runner = _diffnet if name == "DiffNet" else _trufor
-                score, localization, confidence = runner(python, root, weights, source, out, shape)
+                control = (cancel, pause, progress, name) if pause is not None else None
+                score, localization, confidence = runner(
+                    python,
+                    root,
+                    weights,
+                    source,
+                    out,
+                    shape,
+                    **({"control": control} if control else {}),
+                )
             results.append(
                 {
                     "model": name,
@@ -290,6 +387,7 @@ def run_models(data, expected_sha256, *, cancel=None, progress=None):
                 else "Runtime or output error; inspect authorized deployment logs."
             )
             results.append({"model": name, "status": "Not completed", "detail": detail})
+    _pause_between_models(cancel, pause, progress, "Finalizing")
     if progress:
         progress(95, "Model review results ready.")
     return results

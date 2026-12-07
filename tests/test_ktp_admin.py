@@ -56,7 +56,7 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
     assert dialog.form.columnCount() == 6
     assert dialog.form.horizontalHeaderItem(4).text() == "OCR Confidence"
     assert dialog.form.horizontalHeaderItem(5).text() == "Field score"
-    dialog.tabs.setCurrentWidget(dialog.forensics_page)
+    dialog.tabs.setCurrentWidget(dialog.forensics_tab)
     qtbot.mouseClick(dialog.forensics_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 0)
     assert "Inconclusive" in dialog.forensics_note.text()
@@ -71,7 +71,18 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
     assert dialog.model_table.item(0, 1).text() == "Not configured"
     assert "0 of 2 models executed" in dialog.forensics_note.text()
     assert dialog.forensics_table.item(0, 1).text() == "Consistent"
-    dialog.tabs.setCurrentWidget(dialog.ocr_page)
+    saved = repo.load_review("legacy-case").forensics
+    assert saved["file"]["checks"][0][1] == "Consistent"
+    assert len(saved["models"]["results"]) == 2
+    reopened = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(reopened)
+    qtbot.waitUntil(lambda: reopened.worker is None)
+    assert reopened.model_table.rowCount() == 2
+    assert "Saved summary" in reopened.model_note
+    assert reopened.forensics_view.model.count() == 2
+    assert not reopened.forensics_view.mode.isEnabled()
+    reopened.close()
+    dialog.tabs.setCurrentWidget(dialog.ocr_tab)
     assert dialog.form.isVisible()
     assert dialog.ocr_button.isVisible()
     assert not dialog.model_button.isVisible()

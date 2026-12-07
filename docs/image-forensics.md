@@ -20,3 +20,14 @@ The KTP admin Image Forensics tab runs local, preliminary observations on the ex
 Evaluate licensed models in isolated local environments on authorized synthetic or explicitly consented datasets, with held-out evaluation by document family and capture source. Measure false positives, false negatives, localization quality, uncertainty, runtime and peak memory; do not infer KTP accuracy from published aggregate metrics. Retain model/version and source hash in the eventual audit record, and keep automated observations separate from manual decision. Model evidence must not trigger automatic approval or rejection. Validate signed provenance with a supported C2PA verifier and trust policy before describing a signature as verified. Checkpoint provenance, license, and integrity must be reviewed before execution. Do not upload identification documents to third-party demos.
 
 Observed connected workstation: GTX 1060 6 GiB; PyTorch and C2PA verifier not installed in main environment. No learned model has been installed or tested in this iteration. Start with isolated evaluation rather than modifying OCR dependencies.
+
+## Implementation update
+
+Both model adapters have passed real synthetic-image inference on the local CPU (DiffNet via WSL2, TruFor via its Windows environment). The admin UI exposes fixed-scale visual maps without automatic decisions and saves only the latest summary for each report type and case revision. Raw float maps are transient; compressed 8-bit visualization maps are saved locally and restored after reopening. Older summary-only reports require one rerun. SQLite migration advances the case database to schema 6. No external document service is used; operational accuracy and server deployment remain unvalidated.
+
+Visualization cache: the latest maps are saved atomically with each model summary, bound to case revision, source hash, checkpoint hash and dimensions. Cache decompression is bounded and checked by a payload digest. Cached maps use the fixed 0–1 display scale at 8-bit precision, not raw numerical evidence; they are not exported or uploaded. The model selector lists both engines even when no maps are available. Opacity is only enabled in overlay mode.
+
+
+## Descriptive tamper signal scale
+
+The admin view displays each valid source-bound model image score multiplied by 100 and the strongest available score (maximum, not a fusion or probability), alongside model coverage. Missing, failed, invalid or mismatched results do not count as zero. This is a descriptive experimental display, not a calibrated fraud risk or a threshold-based verdict. Operational risk categories require independent authorized KTP validation, calibration, error-rate measurement and a documented human-review policy. Opacity only applies to the overlay view; independent localization and reliability maps are not modified by the slider.

@@ -2,6 +2,7 @@
 
 import math
 import sqlite3
+from datetime import datetime, timezone
 from functools import partial
 
 from PySide6.QtCore import Qt
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -46,8 +48,15 @@ from euroid_forensics.storage.case_repository import (
     CaseRepository,
     CaseReview,
 )
+from euroid_forensics.ui.forensics_view import ForensicsView
 from euroid_forensics.ui.image_view import ImageView
 from euroid_forensics.ui.ocr_progress import OcrProgress
+from euroid_forensics.ui.resizable import (
+    AdaptiveToolbar,
+    CompactPageLayout,
+    dialog_workspace,
+    scrollable_workspace,
+)
 from euroid_forensics.ui.worker import Worker
 
 
@@ -61,9 +70,7 @@ class CaseReviewDialog(QDialog):
         self.comparison = {}
         self.admin_result = None
         self.setWindowTitle("Review KTP-el case")
-        self.resize(1100, 760)
-        self.setMinimumWidth(760)
-        box = QVBoxLayout(self)
+        box = dialog_workspace(self, 1100, 760, scroll=False)
         box.setContentsMargins(12, 10, 12, 10)
         box.setSpacing(6)
         self.case_header = QLabel("Loading case…")
@@ -73,19 +80,26 @@ class CaseReviewDialog(QDialog):
         box.addWidget(self.case_header)
 
         self.tabs = QTabWidget()
+        self.tabs.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.tabs.setMinimumSize(0, 0)
         preview = QWidget()
-        preview_layout = QVBoxLayout(preview)
+        preview_layout = CompactPageLayout(preview)
         self.card = ImageView()
         self.card.setAccessibleName("Submitted card photo. Drag to pan and scroll to zoom.")
-        preview_layout.addWidget(self.card, 1)
-        tools = QHBoxLayout()
-        self.select_region = QCheckBox("Select card area for OCR")
+        preview_layout.setContentsMargins(6, 6, 6, 6)
+        zoom_group = QWidget()
+        tools = QHBoxLayout(zoom_group)
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(4)
+        self.select_region = QCheckBox("OCR area")
+        self.select_region.setToolTip(
+            "Select a card region for OCR; forensics still uses the original photo."
+        )
         self.select_region.toggled.connect(self.card.set_selection_mode)
-        tools.addWidget(self.select_region)
-        fit = QPushButton("Fit image")
+        fit = QPushButton("Fit")
         fit.clicked.connect(self.card.fit_image)
         tools.addWidget(fit)
-        clear = QPushButton("Clear selection")
+        clear = QPushButton("Clear")
         clear.clicked.connect(lambda: self.card.set_region(None))
         tools.addWidget(clear)
         minus = QPushButton("−")
@@ -94,12 +108,19 @@ class CaseReviewDialog(QDialog):
         plus.clicked.connect(lambda: self.card.zoom(1.25))
         tools.addWidget(minus)
         tools.addWidget(plus)
-        tools.addStretch()
-        preview_layout.addLayout(tools)
-        self.preview_ocr = QPushButton("Run OCR on photo / selection")
+        actions_group = QWidget()
+        preview_actions = QHBoxLayout(actions_group)
+        preview_actions.setContentsMargins(0, 0, 0, 0)
+        preview_actions.setSpacing(4)
+        preview_actions.addWidget(self.select_region)
+        self.preview_ocr = QPushButton("Run OCR")
+        self.preview_ocr.setToolTip("Run OCR on the photo or selected area")
         self.preview_ocr.clicked.connect(self._check_saved_photo)
-        tools.addWidget(self.preview_ocr)
-        self.tabs.addTab(preview, "Document Preview")
+        preview_actions.addWidget(self.preview_ocr)
+        preview_layout.addWidget(AdaptiveToolbar(zoom_group, actions_group))
+        preview_layout.addWidget(self.card, 1)
+        self.preview_page = preview
+        self.tabs.addTab(scrollable_workspace(preview), "Document Preview")
 
         self.form = QTableWidget(0, 6)
         self.form.setAccessibleName("Comparison of submitted card fields with OCR")
@@ -128,12 +149,13 @@ class CaseReviewDialog(QDialog):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         header.sectionResized.connect(self._resize_table_rows)
         self.ocr_page = QWidget()
-        self.ocr_layout = QVBoxLayout(self.ocr_page)
+        self.ocr_layout = CompactPageLayout(self.ocr_page)
         self.ocr_layout.setContentsMargins(6, 6, 6, 6)
         self.ocr_layout.setSpacing(5)
-        self.tabs.addTab(self.ocr_page, "OCR Comparison")
+        self.ocr_tab = scrollable_workspace(self.ocr_page)
+        self.tabs.addTab(self.ocr_tab, "OCR Comparison")
         self.forensics_page = QWidget()
-        forensic_layout = QVBoxLayout(self.forensics_page)
+        forensic_layout = CompactPageLayout(self.forensics_page)
         self.forensics_note = QLabel(
             "Preliminary file observations only. No authenticity decision."
         )
@@ -169,30 +191,43 @@ class CaseReviewDialog(QDialog):
         model_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         model_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         model_header.sectionResized.connect(lambda *_: self.model_table.resizeRowsToContents())
-        self.forensics_results.addTab(self.model_table, "AI model results")
+        self.model_page = QWidget()
+        model_layout = QVBoxLayout(self.model_page)
+        model_layout.setContentsMargins(4, 4, 4, 4)
+        self.model_table.setMinimumHeight(85)
+        self.model_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.forensics_view = ForensicsView(results_table=self.model_table)
+        model_layout.addWidget(self.forensics_view, 1)
+        self.forensics_results.addTab(self.model_page, "AI model results")
         self.forensics_results.currentChanged.connect(self._update_forensics_note)
         self._update_forensics_note()
-        forensic_layout.addWidget(self.forensics_results, 1)
         forensic_actions = QHBoxLayout()
         self.forensics_button = QPushButton("Run local file checks")
         self.forensics_button.setAutoDefault(False)
         self.forensics_button.clicked.connect(self._check_file)
         forensic_actions.addWidget(self.forensics_button)
-        self.model_button = QPushButton("Run DiffNet + TruFor (experimental)")
+        self.model_button = QPushButton("Run AI models")
+        self.model_button.setToolTip("Run DiffNet and TruFor experimental analysis")
         self.model_button.setAutoDefault(False)
         self.model_button.clicked.connect(self._check_models)
         forensic_actions.addWidget(self.model_button)
         forensic_actions.addStretch()
         forensic_layout.addLayout(forensic_actions)
-        self.tabs.addTab(self.forensics_page, "Image Forensics")
+        forensic_layout.addWidget(self.forensics_results, 1)
+        self.forensics_tab = scrollable_workspace(self.forensics_page)
+        self.tabs.addTab(self.forensics_tab, "Image Forensics")
         self.tabs.currentChanged.connect(self._resize_table_rows)
         self.result_source = QComboBox()
         self.result_source.setAccessibleName("OCR result source")
+        self.result_source.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.result_source.setMinimumContentsLength(14)
         self.result_source.currentIndexChanged.connect(self._change_result_source)
         ocr_actions = QHBoxLayout()
         ocr_actions.addWidget(self.result_source, 1)
         box.addWidget(self.tabs, 1)
-        self.field_details = QPushButton("View selected field · OCR evidence")
+        self.field_details = QPushButton("Field evidence")
         self.field_details.setAutoDefault(False)
         self.field_details.clicked.connect(lambda: self._open_field_details(self.form.currentRow()))
         ocr_actions.addWidget(self.field_details)
@@ -203,12 +238,30 @@ class CaseReviewDialog(QDialog):
         self.ocr_layout.addLayout(ocr_actions)
         self.ocr_layout.addWidget(self.form, 1)
         self.ocr_layout.addWidget(self.ocr_details)
-        self.ocr_button = QPushButton("بررسی با OCR · Run OCR")
+        self.ocr_button = QPushButton("Run OCR")
         self.ocr_button.setAutoDefault(False)
         self.ocr_button.clicked.connect(self._check_saved_photo)
         ocr_actions.addWidget(self.ocr_button)
         self.ocr_progress = OcrProgress(self)
         box.addWidget(self.ocr_progress)
+        self.model_controls = QWidget()
+        control_row = QHBoxLayout(self.model_controls)
+        control_row.setContentsMargins(0, 0, 0, 0)
+        self.pause_button = QPushButton("Pause")
+        self.pause_button.setToolTip(
+            "Suspend the current AI engine; Resume continues from the same process."
+        )
+        self.cancel_button = QPushButton("Cancel analysis")
+        self.cancel_button.setToolTip("Stop the current AI engine and skip remaining engines.")
+        self.pause_button.setAutoDefault(False)
+        self.cancel_button.setAutoDefault(False)
+        self.pause_button.clicked.connect(self._toggle_model_pause)
+        self.cancel_button.clicked.connect(self._cancel_models)
+        control_row.addStretch()
+        control_row.addWidget(self.pause_button)
+        control_row.addWidget(self.cancel_button)
+        box.addWidget(self.model_controls)
+        self.model_controls.hide()
 
         self.details = QLabel()
         self.details.setTextFormat(Qt.TextFormat.PlainText)
@@ -221,7 +274,8 @@ class CaseReviewDialog(QDialog):
         decision_row.addWidget(self.actions)
         self.reason = QLineEdit()
         self.reason.setAccessibleName("Decision reason")
-        self.reason.setPlaceholderText("Reason (required for rejection or a new photo request)")
+        self.reason.setPlaceholderText("Reason for rejection / new photo")
+        self.reason.setMinimumWidth(80)
         self.reason.setMaxLength(MAX_DECISION_REASON)
         decision_row.addWidget(self.reason, 1)
         self.save = QPushButton("Save decision")
@@ -235,6 +289,7 @@ class CaseReviewDialog(QDialog):
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
         close = QPushButton("Return to queue")
+        self.return_button = close
         close.setAutoDefault(False)
         close.clicked.connect(self.reject)
         footer = QHBoxLayout()
@@ -258,6 +313,12 @@ class CaseReviewDialog(QDialog):
                     asset = loaded
             except ValueError:
                 pass
+        if asset is not None and case.forensics:
+            report = case.forensics.get("models", {})
+            if isinstance(report.get("results"), list):
+                self.repository.restore_model_maps(
+                    case, report["results"], (asset.height, asset.width)
+                )
         return case, asset
 
     def _show_case(self, result):
@@ -293,6 +354,15 @@ class CaseReviewDialog(QDialog):
             self.details.show()
         else:
             self.card.set_asset(asset)
+        self.forensics_view.set_results(asset, [])
+        reports = case.forensics or {}
+        if asset is not None:
+            file_report = reports.get("file", {})
+            if isinstance(file_report.get("checks"), list):
+                self._show_file_checks(file_report, restored=True)
+            model_report = reports.get("models", {})
+            if isinstance(model_report.get("results"), list):
+                self._show_models(model_report["results"], restored=True)
         if case.status == PENDING:
             if asset is not None:
                 self.actions.addItem("Approve", APPROVED)
@@ -404,8 +474,7 @@ class CaseReviewDialog(QDialog):
         check = self.comparison.get("fields", {}).get(field.key, {})
         dialog = QDialog(self)
         dialog.setWindowTitle(f"OCR evidence · {field.label}")
-        dialog.resize(720, 530)
-        layout = QVBoxLayout(dialog)
+        layout = dialog_workspace(dialog, 720, 530)
         summary = QPlainTextEdit()
         summary.setReadOnly(True)
         submitted = self.form.item(row, 1)
@@ -492,13 +561,41 @@ class CaseReviewDialog(QDialog):
 
     def _check_models(self):
         if self.case is not None and self.worker is None:
-            self._run(partial(self._run_models, self.case), self._show_models, ocr=True)
+            asset = self.card.asset
+            self._run(
+                partial(self._run_models, self.case, (asset.height, asset.width)),
+                self._show_models,
+                ocr=True,
+                model_controls=True,
+            )
 
-    @staticmethod
-    def _run_models(case, cancel, progress):
-        return run_models(case.image, case.image_sha256, cancel=cancel, progress=progress)
+    def _run_models(self, case, shape, cancel, progress, pause):
+        results = run_models(
+            case.image, case.image_sha256, cancel=cancel, progress=progress, pause=pause
+        )
+        if not cancel.is_set():
+            report = {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "results": [
+                    {
+                        key: r[key]
+                        for key in (
+                            "model",
+                            "status",
+                            "detail",
+                            "score",
+                            "source_sha256",
+                            "checkpoint_sha256",
+                        )
+                        if key in r
+                    }
+                    for r in results
+                ],
+            }
+            self.repository.save_forensics(case, "models", report, results=results, shape=shape)
+        return results
 
-    def _show_models(self, results):
+    def _show_models(self, results, *, restored=False):
         self.model_table.setRowCount(len(results))
         completed = 0
         for row, result in enumerate(results):
@@ -508,7 +605,10 @@ class CaseReviewDialog(QDialog):
             if status == "Not configured":
                 detail = "Not executed — runtime and verified weights are missing."
             elif status == "Experimental result" and isinstance(result.get("score"), (int, float)):
-                detail = f"Raw model score: {result['score']:.4f} · " + detail
+                detail = (
+                    f"Tamper signal: {result['score'] * 100:.2f}/100 (raw {result['score']:.4f}) · "
+                    + detail
+                )
             for col, value in enumerate((result["model"], status, detail)):
                 item = QTableWidgetItem(value)
                 if col == 1:
@@ -525,9 +625,20 @@ class CaseReviewDialog(QDialog):
             if not completed
             else "Experimental observations only; not an authenticity decision."
         )
-        self.forensics_results.setCurrentWidget(self.model_table)
+        if restored:
+            available = sum(r.get("localization") is not None for r in results)
+            self.model_note += (
+                f" {available}/{completed} saved maps available."
+                if available
+                else " Saved summary only; run AI models once to generate maps."
+            )
+        self.forensics_view.set_results(self.card.asset, results)
+        if restored:
+            self._update_forensics_note()
+            return
+        self.forensics_results.setCurrentWidget(self.model_page)
         self._update_forensics_note()
-        self.tabs.setCurrentWidget(self.forensics_page)
+        self.tabs.setCurrentWidget(self.forensics_tab)
         self.ocr_progress.update_stage(100, "Model check attempt finished.")
         self.message.setText(f"Model check finished: {completed} of 2 executed.")
 
@@ -535,23 +646,34 @@ class CaseReviewDialog(QDialog):
         if self.case is not None and self.worker is None:
             self._run(partial(self._inspect_file, self.case), self._show_file_checks)
 
-    @staticmethod
-    def _inspect_file(case, cancel):
-        return inspect_file(case.image, case.image_sha256)
+    def _inspect_file(self, case, cancel):
+        result = inspect_file(case.image, case.image_sha256)
+        if not cancel.is_set():
+            self.repository.save_forensics(
+                case,
+                "file",
+                {
+                    **result,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+        return result
 
-    def _show_file_checks(self, result):
+    def _show_file_checks(self, result, *, restored=False):
         checks = result["checks"]
         self.forensics_table.setRowCount(len(checks))
         for row, check in enumerate(checks):
             for col, value in enumerate(check):
                 self.forensics_table.setItem(row, col, QTableWidgetItem(value))
         self.forensics_table.resizeRowsToContents()
-        self.file_note = (
-            "Inconclusive · file checks only. Not an authenticity decision or saved report."
-        )
+        self.file_note = "Inconclusive · file checks only. Not an authenticity decision."
+        if restored:
+            self.file_note += " Saved report."
+            self._update_forensics_note()
+            return
         self.forensics_results.setCurrentWidget(self.forensics_table)
         self._update_forensics_note()
-        self.tabs.setCurrentWidget(self.forensics_page)
+        self.tabs.setCurrentWidget(self.forensics_tab)
         self.message.setText("Local file checks complete.")
 
     def _check_saved_photo(self):
@@ -579,7 +701,7 @@ class CaseReviewDialog(QDialog):
         self.result_source.setCurrentIndex(self.result_source.findData("admin"))
         self.result_source.blockSignals(False)
         self._show_comparison(result, admin_run=True)
-        self.tabs.setCurrentWidget(self.ocr_page)
+        self.tabs.setCurrentWidget(self.ocr_tab)
         self.ocr_progress.update_stage(100, "OCR comparison saved.")
         self.message.setText("OCR comparison saved.")
 
@@ -610,14 +732,58 @@ class CaseReviewDialog(QDialog):
         self.reason.clear()
         self.message.clear()
 
-    def _run(self, job, done, *, ocr=False):
+    def _toggle_model_pause(self):
+        worker = self.worker
+        if worker is None or not worker.reports_control or worker.cancel_event.is_set():
+            return
+        if worker.pause_event.is_set():
+            worker.pause_event.clear()
+            self.pause_button.setText("Pause")
+            self.message.setText("Resume requested…")
+        else:
+            worker.pause_event.set()
+            self.pause_button.setText("Resume")
+            self.message.setText("Pause requested…")
+
+    def _cancel_models(self):
+        worker = self.worker
+        if worker is None or not worker.reports_control:
+            return
+        worker.cancel_event.set()
+        worker.pause_event.clear()
+        self.pause_button.setEnabled(False)
+        self.cancel_button.setEnabled(False)
+        self.message.setText("Cancelling AI analysis…")
+        self.ocr_progress.status.setText("Stopping AI engine…")
+
+    def _model_progress(self, percent, stage):
+        if self.worker is None or self.worker.cancel_event.is_set():
+            return
+        self.ocr_progress.update_stage(percent, stage)
+        if stage.startswith("Paused"):
+            self.ocr_progress.busy.hide()
+            self.message.setText(stage)
+        elif stage.startswith("Running"):
+            self.ocr_progress.busy.show()
+            self.message.setText("Working…")
+        if percent >= 95:
+            self.pause_button.setEnabled(False)
+            self.cancel_button.setEnabled(False)
+
+    def _run(self, job, done, *, ocr=False, model_controls=False):
         self.message.setText("Working…")
-        self.worker = Worker(job, self, reports_progress=ocr)
+        self.worker = Worker(job, self, reports_progress=ocr, reports_control=model_controls)
         if ocr:
             self.ocr_progress.begin()
             self.worker.progress.connect(
-                self.ocr_progress.update_stage, Qt.ConnectionType.QueuedConnection
+                self._model_progress if model_controls else self.ocr_progress.update_stage,
+                Qt.ConnectionType.QueuedConnection,
             )
+        if model_controls:
+            self.pause_button.setText("Pause")
+            self.pause_button.setEnabled(True)
+            self.cancel_button.setEnabled(True)
+            self.model_controls.show()
         self._update_controls()
         self.worker.succeeded.connect(done, Qt.ConnectionType.QueuedConnection)
         self.worker.failed.connect(self.message.setText, Qt.ConnectionType.QueuedConnection)
@@ -626,9 +792,13 @@ class CaseReviewDialog(QDialog):
 
     def _finished(self):
         self.worker.wait()
+        cancelled = self.worker.reports_control and self.worker.cancel_event.is_set()
         self.worker.deleteLater()
         self.worker = None
         self.ocr_progress.finish()
+        self.model_controls.hide()
+        if cancelled:
+            self.message.setText("AI analysis cancelled. Previous saved results retained.")
         if self.message.text() == "Working…":
             self.message.clear()
         self._update_controls()
