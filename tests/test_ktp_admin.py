@@ -250,6 +250,8 @@ def test_admin_can_refresh_a_report_saved_before_c2pa_checks(qtbot, saved_case):
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() == 1)
     assert "Rerun to refresh this older file report" in dialog.file_note.text()
     assert dialog.file_summary.text() == "No file alerts · C2PA: Not run"
+    assert "The C2PA check did not run for this report" in dialog.file_note.text()
+    assert "matches the upload" not in dialog.file_note.text()
     dialog.tabs.setCurrentWidget(dialog.file_tab)
     qtbot.mouseClick(dialog.forensics_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 1)
@@ -315,6 +317,7 @@ def test_admin_shows_highest_alert_and_each_reason_after_reopening(qtbot, saved_
 
     for panel in (dialog, reopened):
         assert panel.file_summary.text() == "High provenance alert · C2PA: Invalid signature"
+        assert "ask for the original photo" in panel.file_note.text()
         for name, priority, reason in (
             ("Signed provenance (C2PA)", "High provenance alert", "Signed content differs."),
             ("Sharpness", "Photo quality review", "focus on the NIK"),
@@ -324,3 +327,45 @@ def test_admin_shows_highest_alert_and_each_reason_after_reopening(qtbot, saved_
             assert priority == panel.forensics_table.item(match.row(), 3).text()
             assert reason in panel.forensics_table.item(match.row(), 2).text()
         assert panel.actions.findData(APPROVED) >= 0
+
+
+def test_admin_explains_a_clear_unsigned_photo_using_current_and_saved_results(
+    qtbot, saved_case, assets
+):
+    repo, _, values = saved_case
+    photo = io.BytesIO()
+    Image.fromarray(assets["front"].bgr[:, :, ::-1]).save(photo, format="PNG")
+    image = photo.getvalue()
+    repo.submit("clear-photo", values, {}, image, hashlib.sha256(image).hexdigest())
+    dialog = CaseReviewDialog(repo, "clear-photo")
+    qtbot.addWidget(dialog)
+    dialog.resize(900, 650)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.card.asset is not None)
+    dialog.tabs.setCurrentWidget(dialog.file_tab)
+    qtbot.mouseClick(dialog.forensics_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 0)
+    explanation = dialog.file_note
+    qtbot.waitUntil(lambda: explanation.height() >= explanation.heightForWidth(explanation.width()))
+
+    reopened = CaseReviewDialog(repo, "clear-photo")
+    qtbot.addWidget(reopened)
+    qtbot.waitUntil(lambda: reopened.worker is None and "Saved report" in reopened.file_note.text())
+    for panel in (dialog, reopened):
+        assert panel.file_summary.text() == "No file alerts · C2PA: Unsigned"
+        note = panel.file_note.text()
+        assert "The saved photo matches the upload and opens correctly." in note
+        assert "Sharpness, lighting, and contrast are within the pilot ranges." in note
+        assert "no embedded C2PA signature. This is informational" in note
+        assert "Missing metadata is informational." in note
+        assert "Document Preview and OCR Comparison" in note
+        annotations = {
+            panel.forensics_table.item(row, 0).text(): panel.forensics_table.item(row, 3).text()
+            for row in range(panel.forensics_table.rowCount())
+        }
+        assert all(annotations.values())
+        assert annotations["Stored file integrity"] == "No alert"
+        assert annotations["File structure"] == "No alert"
+        assert annotations["Sharpness"] == "No alert"
+        assert annotations["EXIF metadata"] == "Informational"
+        assert annotations["Signed provenance (C2PA)"] == "Informational"

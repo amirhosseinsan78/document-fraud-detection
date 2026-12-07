@@ -691,16 +691,22 @@ class CaseReviewDialog(QDialog):
             binding_mismatch=result.get("c2pa_binding_mismatch") is True,
         )
         self.file_summary.setText(f"{summary.priority} · C2PA: {summary.c2pa_status}")
+        neutral_annotations = {
+            "Consistent": "No alert",
+            "Readable": "No alert",
+            "Within pilot range": "No alert",
+            "Valid signature": "No alert",
+            "Not run": "Not checked",
+            "Not verified": "Unverified",
+        }
         self.forensics_table.setRowCount(len(checks))
         for row, (check, priority) in enumerate(zip(checks, summary.row_priorities, strict=True)):
-            for col, value in enumerate((*check, priority)):
+            _, status, _ = check
+            annotation = priority or neutral_annotations.get(status, "Informational")
+            for col, value in enumerate((*check, annotation)):
                 self.forensics_table.setItem(row, col, QTableWidgetItem(value))
         self.forensics_table.resizeRowsToContents()
-        notes = []
-        if any(status == PHOTO_QUALITY_RETAKE for _, status, _ in checks):
-            notes.append("If card details are hard to read, consider requesting a new photo.")
-        if any(name == "Sharpness" for name, _, _ in checks):
-            notes.append("Quality estimates use the whole photo, including its background.")
+        notes = self._file_check_explanation(checks, summary.priority, summary.c2pa_status)
         if restored:
             notes.append("Saved report.")
             if result.get("version") != FILE_CHECK_VERSION:
@@ -709,6 +715,59 @@ class CaseReviewDialog(QDialog):
             self.message.setText("Local file checks complete.")
         self.file_note.setText(" ".join(notes))
         self.file_note.setVisible(bool(notes))
+
+    @staticmethod
+    def _file_check_explanation(checks, priority, c2pa_status):
+        outcomes = {name: status for name, status, _ in checks}
+        guidance = {
+            "Integrity blocked": "Investigate the upload snapshot before using the stored photo.",
+            "High provenance alert": "Review the mismatch and ask for the original photo if available.",
+            "Replacement needed": "Request a usable copy of the photo.",
+            "Provenance review": "Review the C2PA error and ask for the original photo if available.",
+        }
+        notes = []
+        usable = (
+            outcomes.get("Stored file integrity") == "Consistent"
+            and outcomes.get("File structure") == "Readable"
+        )
+        if priority == "No file alerts":
+            if usable:
+                notes.append("The saved photo matches the upload and opens correctly.")
+            else:
+                notes.append(
+                    "The available checks found no alert. Run the file checks to refresh the evidence."
+                )
+            if all(
+                outcomes.get(name) == "Within pilot range"
+                for name in ("Sharpness", "Lighting", "Contrast")
+            ):
+                notes.append("Sharpness, lighting, and contrast are within the pilot ranges.")
+        elif priority in guidance:
+            notes.append(guidance[priority])
+
+        c2pa_explanation = {
+            "Unsigned": "The photo has no embedded C2PA signature. This is informational for this intake.",
+            "Signer untrusted": "The signer is outside the local trust list. This is informational for this intake.",
+            "Not run": "The C2PA check did not run for this report.",
+            "Not verified": "C2PA could not be verified. See the reason in the C2PA row.",
+            "Valid signature": "C2PA verified that the signature matches the photo and the signer is trusted.",
+        }.get(c2pa_status)
+        if c2pa_explanation:
+            notes.append(c2pa_explanation)
+        if any(
+            outcomes.get(name) == "Not available"
+            for name in ("EXIF metadata", "Image orientation", "Capture time", "Software metadata")
+        ):
+            notes.append("Missing metadata is informational.")
+        if PHOTO_QUALITY_RETAKE in outcomes.values():
+            notes.append("If card details are hard to read, consider requesting a new photo.")
+        if "Sharpness" in outcomes:
+            notes.append("Quality estimates use the whole photo, including its background.")
+        if priority == "No file alerts" and usable:
+            notes.append(
+                "Continue with Document Preview and OCR Comparison before deciding the case."
+            )
+        return notes
 
     def _check_saved_photo(self):
         if self.case is not None and self.worker is None:
