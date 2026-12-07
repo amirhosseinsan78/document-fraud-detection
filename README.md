@@ -46,11 +46,15 @@ Choose **KTP-el intake…** in the desktop workspace. Select **Indonesia** and
 **KTP-el WNI**, enter the printed fields, and choose one JPG or PNG from the side
 showing the portrait and NIK. Confirm the side after previewing it. Review the
 form and photo before selecting **Submit case**. The receipt shows the case ID.
-The **Admin queue** tab lists submitted cases with their pending-review status.
+In **Admin queue**, select a row to review the original image alongside the
+submitted fields. Choose **Approve**, **Reject**, or **Request a new photo**, then
+save the decision. Rejection and photo requests require a reason. Saved decisions
+remain visible in the queue and when reopening the case.
 
 This first slice is a local workspace for synthetic cases. It saves submitted
 fields and original image bytes in a separate SQLite file next to the report
-database. OCR, automated side detection and admin decisions are later steps.
+database. A photo request records a status and reason locally. Applicant
+notifications, replacement uploads, and OCR are separate steps.
 
 ## Review workflow
 

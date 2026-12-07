@@ -38,6 +38,7 @@ from euroid_forensics.domain.ktp_intake import (
 )
 from euroid_forensics.image_processing.loading import decode_image, read_image_bytes
 from euroid_forensics.storage.case_repository import CaseRepository
+from euroid_forensics.ui.ktp_admin import CaseReviewDialog
 from euroid_forensics.ui.worker import Worker
 
 
@@ -205,15 +206,20 @@ class KtpIntakeDialog(QDialog):
     def _queue_page(self):
         page = QWidget()
         box = QVBoxLayout(page)
-        box.addWidget(_label("Pending review · latest 100 submissions"))
+        box.addWidget(_label("Latest 100 submissions · choose a row to review the form and photo"))
         self.queue_note = _label()
         box.addWidget(self.queue_note)
         self.queue = QTableWidget(0, 4)
         self.queue.setHorizontalHeaderLabels(["Case ID", "Submitted (UTC)", "Document", "Status"])
         self.queue.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.queue.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.queue.cellClicked.connect(self._open_review)
         self.queue.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.queue.horizontalHeader().setStretchLastSection(True)
         box.addWidget(self.queue, 1)
+        box.addWidget(
+            _button("Open selected case", lambda: self._open_review(self.queue.currentRow()))
+        )
         box.addWidget(_button("Refresh queue", self._refresh))
         return page
 
@@ -353,7 +359,7 @@ class KtpIntakeDialog(QDialog):
 
     def _refresh(self):
         try:
-            rows = self.repository.list_pending()
+            rows = self.repository.list_cases()
         except (sqlite3.Error, OSError, ValueError):
             self.queue.setRowCount(0)
             self.queue_note.setText("Could not load the queue. Try refreshing.")
@@ -362,7 +368,21 @@ class KtpIntakeDialog(QDialog):
         for index, row in enumerate(rows):
             for column, value in enumerate(row):
                 self.queue.setItem(index, column, QTableWidgetItem(value))
-        self.queue_note.setText("" if rows else "No cases awaiting review.")
+        self.queue_note.setText("" if rows else "No submitted cases.")
+
+    def _open_review(self, row, _column=0):
+        if row < 0:
+            self.queue_note.setText("Select a submitted case first.")
+            return
+        item = self.queue.item(row, 0)
+        if item is None:
+            return
+        dialog = CaseReviewDialog(self.repository, item.text(), self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+        self._refresh()
 
     def done(self, result):
         if self.worker is None:
