@@ -38,6 +38,45 @@ Remote manifest and OCSP fetching are disabled. Updating the SDK or the trust li
 requires updating the local installation. Rerun **Run local file checks** on an older
 report to verify the same stored photo with C2PA.
 
+## File checks review criteria for the KTP pilot
+
+File checks applies these rules to the stored photo and its case revision. The tab shows
+the highest review priority beside the C2PA state. The table shows each affected row's
+priority and evidence. The case decision remains with the admin.
+
+| Finding | Review priority and action |
+| --- | --- |
+| Stored SHA-256 differs from the upload snapshot | **Integrity blocked.** Pause use of the stored photo and investigate the discrepancy with the recorded upload. |
+| C2PA validator reports a signed content binding mismatch | **High provenance alert.** Review the signature failure and ask for the original capture when available. |
+| Photo missing, empty, corrupt, oversized, or in an unsupported format | **Replacement needed.** Explain the file problem and request a usable copy. |
+| Other C2PA validation failure, such as a certificate validity problem or unreadable manifest | **Provenance review.** Show the reported reason and inspect the original if available. |
+| C2PA signer untrusted | **Trust not established.** Escalate to provenance review only for intake channels that expressly require an approved signer. |
+| C2PA unsigned, not verified, or not run | **Coverage only.** Preserve the distinct states. Rerun an old or unavailable check when possible. |
+| C2PA valid signature | **Positive provenance evidence.** Show successful validation for the photo and retain all other findings. |
+| Expected file format and dimensions, successful decoding, or matching SHA-256 | **Routine observation.** A matched hash identifies the upload snapshot. |
+| EXIF presence or absence, stored orientation, capture time, or software name | **Context only.** A specific contradiction confirmed against an independent, reliable record may prompt manual follow-up. Consider clock accuracy and time-zone evidence when comparing dates. |
+| Sharpness, lighting, or contrast flagged | **Photo quality review.** Request a new image if the flag corresponds to a visible problem reading the NIK or other required printed fields. List the affected checks with one retake recommendation. |
+
+Quality flags reuse the current pilot thresholds. Flag detail below 100, mean luminance
+below 55 or above 210 on a 0–255 scale, more than 35% of pixels near either extreme
+(luminance at most 10 or at least 245, evaluated separately), and contrast standard
+deviation below 15. These are full-photo measurements and the background can influence them.
+
+Use the first applicable summary in this order: **Integrity blocked**, **High provenance
+alert**, **Replacement needed**, **Provenance review**, **Photo quality review**, and
+**No file alerts**. Keep every applicable reason and show C2PA coverage separately.
+Derive the priority from the recorded check outcomes and available failure reason.
+Keep model-based risk in the AI tab. A combined score would require separate evaluation
+using labelled KTP samples.
+
+In the illustrated case with matching SHA-256, a readable PNG, and all quality checks
+within range, the summary would be **No file alerts** with **C2PA not run**. Missing
+metadata is contextual. If a later C2PA run reports a binding mismatch for the same
+file, the summary becomes **High provenance alert**.
+
+References: [C2PA validation states and UX guidance](https://spec.c2pa.org/specifications/specifications/2.2/ux/UX_Recommendations.html)
+and [what a C2PA signing certificate identifies](https://opensource.contentauthenticity.org/docs/technical-faqs/tech-faq-certificates/#is-a-c2pa-claim-signing-certificate-the-same-as-a-creator-identity-certificate).
+
 ## Candidate tools
 
 - DiffNet (ECCV 2026): document manipulation localization; evaluate published code/weights and license before installing: https://github.com/Mohamed-Dhouib/DiffNet and https://doi.org/10.1007/978-3-032-37196-6_7 . Retrieved release documentation was inconsistent across snapshots; verify actual release contents.

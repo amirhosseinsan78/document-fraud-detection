@@ -31,6 +31,7 @@ from euroid_forensics.fraud_detection.provenance import (
     FILE_CHECK_VERSION,
     PHOTO_QUALITY_RETAKE,
     inspect_file,
+    summarize_file_checks,
 )
 from euroid_forensics.image_processing.loading import decode_image, verify_image_container
 from euroid_forensics.ocr.ktp import (
@@ -161,21 +162,33 @@ class CaseReviewDialog(QDialog):
         file_page = QWidget()
         file_layout = CompactPageLayout(file_page)
         file_layout.setContentsMargins(6, 6, 6, 6)
-        self.file_note = QLabel("File checks not run. No authenticity decision.")
+        self.file_summary = QLabel("File checks not run · C2PA: Not run")
+        self.file_summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.file_summary.setWordWrap(True)
+        summary_font = self.file_summary.font()
+        summary_font.setBold(True)
+        self.file_summary.setFont(summary_font)
+        file_layout.addWidget(self.file_summary)
+        self.file_note = QLabel()
+        self.file_note.setTextFormat(Qt.TextFormat.PlainText)
         self.file_note.setWordWrap(True)
+        self.file_note.hide()
         file_layout.addWidget(self.file_note)
         self.forensics_button = QPushButton("Run local file checks")
         self.forensics_button.setAutoDefault(False)
         self.forensics_button.clicked.connect(self._check_file)
         file_layout.addWidget(self.forensics_button, alignment=Qt.AlignmentFlag.AlignLeft)
-        self.forensics_table = QTableWidget(0, 3)
-        self.forensics_table.setHorizontalHeaderLabels(["Check", "Status", "Evidence / limitation"])
+        self.forensics_table = QTableWidget(0, 4)
+        self.forensics_table.setHorizontalHeaderLabels(
+            ["Check", "Status", "Evidence / limitation", "Review priority"]
+        )
         self.forensics_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.forensics_table.setWordWrap(True)
         header = self.forensics_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         header.sectionResized.connect(lambda *_: self.forensics_table.resizeRowsToContents())
         self.forensics_table.verticalHeader().hide()
         self.forensics_table.setAlternatingRowColors(True)
@@ -672,28 +685,30 @@ class CaseReviewDialog(QDialog):
     def _show_file_checks(self, result, *, restored=False):
         # Older file reports include a placeholder for the separate AI analysis.
         checks = [check for check in result["checks"] if check[0] != "Learned tamper localization"]
+        summary = summarize_file_checks(
+            checks,
+            version=result.get("version"),
+            binding_mismatch=result.get("c2pa_binding_mismatch") is True,
+        )
+        self.file_summary.setText(f"{summary.priority} · C2PA: {summary.c2pa_status}")
         self.forensics_table.setRowCount(len(checks))
-        for row, check in enumerate(checks):
-            for col, value in enumerate(check):
+        for row, (check, priority) in enumerate(zip(checks, summary.row_priorities, strict=True)):
+            for col, value in enumerate((*check, priority)):
                 self.forensics_table.setItem(row, col, QTableWidgetItem(value))
         self.forensics_table.resizeRowsToContents()
-        note = "Inconclusive · file checks only. Not an authenticity decision."
-        if any(status == "Review" for _, status, _ in checks):
-            note = "File issue found · see the checks below. Not an authenticity decision."
-        elif any(status == PHOTO_QUALITY_RETAKE for _, status, _ in checks):
-            note = (
-                "Photo quality flags · consider requesting a new photo if card details are "
-                "hard to read. Not an authenticity decision."
-            )
+        notes = []
+        if any(status == PHOTO_QUALITY_RETAKE for _, status, _ in checks):
+            notes.append("If card details are hard to read, consider requesting a new photo.")
         if any(name == "Sharpness" for name, _, _ in checks):
-            note += " Quality estimates use the whole photo, including its background."
+            notes.append("Quality estimates use the whole photo, including its background.")
         if restored:
-            note += " Saved report."
+            notes.append("Saved report.")
             if result.get("version") != FILE_CHECK_VERSION:
-                note += " Rerun for the latest file and photo quality checks."
+                notes.append("Rerun to refresh this older file report.")
         else:
             self.message.setText("Local file checks complete.")
-        self.file_note.setText(note)
+        self.file_note.setText(" ".join(notes))
+        self.file_note.setVisible(bool(notes))
 
     def _check_saved_photo(self):
         if self.case is not None and self.worker is None:

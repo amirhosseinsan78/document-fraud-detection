@@ -8,6 +8,7 @@ from PIL import Image
 from PIL.ExifTags import IFD, Base
 from PySide6.QtCore import Qt, QTimer
 
+from euroid_forensics.fraud_detection.signed_provenance import SignatureValidation
 from euroid_forensics.image_processing.loading import MAX_BYTES
 from euroid_forensics.storage.case_repository import (
     APPROVED,
@@ -73,6 +74,7 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 0)
     assert "consider requesting a new photo" in dialog.file_note.text()
     assert "whole photo" in dialog.file_note.text()
+    assert dialog.file_summary.text() == "Photo quality review · C2PA: Unsigned"
     for name in ("Sharpness", "Lighting", "Contrast"):
         [match] = dialog.forensics_table.findItems(name, Qt.MatchFlag.MatchExactly)
         assert dialog.forensics_table.item(match.row(), 1).text() == "Consider retake"
@@ -111,6 +113,7 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
     assert "Saved summary" in reopened.model_note.text()
     assert "Saved report" in reopened.file_note.text()
     assert "consider requesting a new photo" in reopened.file_note.text()
+    assert reopened.file_summary.text() == dialog.file_summary.text()
     assert reopened.actions.findData(APPROVED) >= 0
     assert reopened.tabs.currentIndex() == 0
     assert reopened.forensics_view.model.count() == 2
@@ -172,16 +175,16 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
 
 
 @pytest.mark.parametrize(
-    "failure, check, reason",
+    "failure, check, reason, priority",
     [
-        ("hash", "Stored file integrity", "SHA-256 differs"),
-        ("truncated", "File structure", "corrupt or incomplete"),
-        ("empty", "Stored photo", "missing or empty"),
-        ("oversize", "File size", "exceeds the 25 MiB file limit"),
+        ("hash", "Stored file integrity", "SHA-256 differs", "Integrity blocked"),
+        ("truncated", "File structure", "corrupt or incomplete", "Replacement needed"),
+        ("empty", "Stored photo", "missing or empty", "Replacement needed"),
+        ("oversize", "File size", "exceeds the 25 MiB file limit", "Replacement needed"),
     ],
 )
 def test_admin_can_inspect_saved_photo_even_when_preview_is_unavailable(
-    qtbot, saved_case, failure, check, reason
+    qtbot, saved_case, failure, check, reason, priority
 ):
     repo, image, _ = saved_case
     with closing(sqlite3.connect(repo.path)) as conn, conn:
@@ -214,6 +217,9 @@ def test_admin_can_inspect_saved_photo_even_when_preview_is_unavailable(
     assert len(matches) == 1
     assert dialog.forensics_table.item(matches[0].row(), 1).text() == "Review"
     assert reason in dialog.forensics_table.item(matches[0].row(), 2).text()
+    assert dialog.forensics_table.item(matches[0].row(), 3).text() == priority
+    coverage = "Not verified" if failure == "truncated" else "Not run"
+    assert dialog.file_summary.text() == f"{priority} · C2PA: {coverage}"
 
     qtbot.mouseClick(dialog.forensics_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: dialog.worker is None)
@@ -242,7 +248,8 @@ def test_admin_can_refresh_a_report_saved_before_c2pa_checks(qtbot, saved_case):
     qtbot.addWidget(dialog)
     dialog.show()
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() == 1)
-    assert "Rerun for the latest file and photo quality checks" in dialog.file_note.text()
+    assert "Rerun to refresh this older file report" in dialog.file_note.text()
+    assert dialog.file_summary.text() == "No file alerts · C2PA: Not run"
     dialog.tabs.setCurrentWidget(dialog.file_tab)
     qtbot.mouseClick(dialog.forensics_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 1)
@@ -287,3 +294,33 @@ def test_admin_displays_and_restores_stored_metadata_details(qtbot, saved_case):
             [match] = panel.forensics_table.findItems(name, Qt.MatchFlag.MatchExactly)
             assert panel.forensics_table.item(match.row(), 1).text() == "Observed"
             assert evidence in panel.forensics_table.item(match.row(), 2).text()
+
+
+def test_admin_shows_highest_alert_and_each_reason_after_reopening(qtbot, saved_case, monkeypatch):
+    repo, _, _ = saved_case
+    monkeypatch.setattr(
+        "euroid_forensics.fraud_detection.provenance.validate_signed_provenance",
+        lambda *_: SignatureValidation("Invalid signature", "Signed content differs.", True),
+    )
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.card.asset is not None)
+    dialog.tabs.setCurrentWidget(dialog.file_tab)
+    qtbot.mouseClick(dialog.forensics_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 0)
+    reopened = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(reopened)
+    qtbot.waitUntil(lambda: reopened.worker is None and "Saved report" in reopened.file_note.text())
+
+    for panel in (dialog, reopened):
+        assert panel.file_summary.text() == "High provenance alert · C2PA: Invalid signature"
+        for name, priority, reason in (
+            ("Signed provenance (C2PA)", "High provenance alert", "Signed content differs."),
+            ("Sharpness", "Photo quality review", "focus on the NIK"),
+            ("Contrast", "Photo quality review", "may blend into the card"),
+        ):
+            [match] = panel.forensics_table.findItems(name, Qt.MatchFlag.MatchExactly)
+            assert priority == panel.forensics_table.item(match.row(), 3).text()
+            assert reason in panel.forensics_table.item(match.row(), 2).text()
+        assert panel.actions.findData(APPROVED) >= 0

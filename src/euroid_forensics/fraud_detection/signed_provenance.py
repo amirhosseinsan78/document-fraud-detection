@@ -1,6 +1,7 @@
 """Validate embedded C2PA claims against local trust lists on original photo bytes."""
 
 import json
+from dataclasses import dataclass
 from importlib.resources import files
 from io import BytesIO
 
@@ -12,6 +13,21 @@ SIGNATURE_VALIDATED = "claimSignature.validated"
 SIGNER_TRUSTED = "signingCredential.trusted"
 SIGNER_UNTRUSTED = "signingCredential.untrusted"
 BINDING_MISMATCHES = {"assertion.dataHash.mismatch", "assertion.boxesHash.mismatch"}
+BINDING_MISMATCH_EVIDENCE = "The signed content binding does not match this photo."
+INVALID_SIGNATURE = "Invalid signature"
+SIGNATURE_FAILURE_EVIDENCE = {
+    "signingCredential.ocsp.revoked": "The signer certificate was reported as revoked.",
+    "claimSignature.outsideValidity": "The signer certificate was outside its validity period.",
+    "signingCredential.invalid": "The signer certificate did not meet C2PA requirements.",
+    "claimSignature.mismatch": "The cryptographic signature did not match the claim.",
+}
+
+
+@dataclass(frozen=True)
+class SignatureValidation:
+    status: str
+    evidence: str
+    binding_mismatch: bool = False
 
 
 def _trust_anchors() -> list[dict[str, str]]:
@@ -29,11 +45,11 @@ def _trust_anchors() -> list[dict[str, str]]:
     ]
 
 
-def validate_signed_provenance(data: bytes, mime_type: str) -> tuple[str, str, str]:
+def validate_signed_provenance(data: bytes, mime_type: str) -> SignatureValidation:
     try:
         from c2pa import C2paError, Context, Reader
     except (ImportError, OSError):
-        return (C2PA_CHECK, NOT_VERIFIED, "The local C2PA verifier is unavailable.")
+        return SignatureValidation(NOT_VERIFIED, "The local C2PA verifier is unavailable.")
 
     try:
         context = Context.from_dict(
@@ -49,30 +65,34 @@ def validate_signed_provenance(data: bytes, mime_type: str) -> tuple[str, str, s
             }
         )
     except (C2paError, OSError, ValueError):
-        return (C2PA_CHECK, NOT_VERIFIED, "The local C2PA trust configuration could not be loaded.")
+        return SignatureValidation(
+            NOT_VERIFIED, "The local C2PA trust configuration could not be loaded."
+        )
 
     try:
         with context, Reader(mime_type, BytesIO(data), context=context) as reader:
             report = json.loads(reader.json())
     except C2paError.ManifestNotFound:
-        return (C2PA_CHECK, "Unsigned", "No embedded C2PA manifest was found.")
+        return SignatureValidation("Unsigned", "No embedded C2PA manifest was found.")
     except (C2paError.Manifest, C2paError.Decoding, C2paError.Signature, C2paError.Verify):
-        return (
-            C2PA_CHECK,
-            "Invalid signature",
+        return SignatureValidation(
+            INVALID_SIGNATURE,
             "The embedded C2PA manifest could not be validated.",
         )
     except C2paError as exc:
         # The pinned SDK also emits a generic C2paError for offline remote-only assets.
         if isinstance(exc, C2paError.RemoteManifest) or str(exc).startswith("Remote:"):
-            return (
-                C2PA_CHECK,
+            return SignatureValidation(
                 NOT_VERIFIED,
                 "This photo references a remote C2PA manifest. It was not fetched.",
             )
-        return (C2PA_CHECK, NOT_VERIFIED, "The verifier could not read the C2PA information.")
+        return SignatureValidation(
+            NOT_VERIFIED, "The verifier could not read the C2PA information."
+        )
     except ValueError:
-        return (C2PA_CHECK, NOT_VERIFIED, "The verifier returned an unreadable validation report.")
+        return SignatureValidation(
+            NOT_VERIFIED, "The verifier returned an unreadable validation report."
+        )
 
     state = report.get("validation_state")
     results = report.get("validation_results") or {}
@@ -81,26 +101,24 @@ def validate_signed_provenance(data: bytes, mime_type: str) -> tuple[str, str, s
     successes = {entry["code"] for entry in active.get("success", [])}
     if state == "Invalid":
         if failures & BINDING_MISMATCHES:
-            return (
-                C2PA_CHECK,
-                "Invalid signature",
-                "The signed content binding does not match this photo.",
+            return SignatureValidation(
+                INVALID_SIGNATURE, BINDING_MISMATCH_EVIDENCE, binding_mismatch=True
             )
-        return (
-            C2PA_CHECK,
-            "Invalid signature",
+        evidence = next(
+            (reason for code, reason in SIGNATURE_FAILURE_EVIDENCE.items() if code in failures),
             "The active C2PA manifest or its signature failed validation.",
         )
+        return SignatureValidation(INVALID_SIGNATURE, evidence)
     if state == "Trusted" and {SIGNATURE_VALIDATED, SIGNER_TRUSTED} <= successes and not failures:
-        return (
-            C2PA_CHECK,
+        return SignatureValidation(
             "Valid signature",
             "The signature and photo binding validated with a trusted signer.",
         )
     if state == "Valid" and SIGNATURE_VALIDATED in successes and failures == {SIGNER_UNTRUSTED}:
-        return (
-            C2PA_CHECK,
+        return SignatureValidation(
             "Signer untrusted",
             "The signature and photo binding validated. The signer is outside the local trust list.",
         )
-    return (C2PA_CHECK, NOT_VERIFIED, "The verifier returned an incomplete validation result.")
+    return SignatureValidation(
+        NOT_VERIFIED, "The verifier returned an incomplete validation result."
+    )

@@ -8,7 +8,11 @@ from PIL import Image
 from PIL.ExifTags import IFD, Base
 from PIL.PngImagePlugin import PngInfo
 
-from euroid_forensics.fraud_detection.provenance import inspect_file
+from euroid_forensics.fraud_detection.provenance import inspect_file, summarize_file_checks
+from euroid_forensics.fraud_detection.signed_provenance import (
+    BINDING_MISMATCH_EVIDENCE,
+    C2PA_CHECK,
+)
 from euroid_forensics.image_processing.loading import decode_image
 
 
@@ -229,3 +233,64 @@ def test_file_checks_skip_quality_for_another_photo(mismatch):
         expected_hash = "0" * 64
     report = inspect_file(data, expected_hash, asset=asset)
     assert not any(name in {"Sharpness", "Lighting", "Contrast"} for name, _, _ in report["checks"])
+
+
+@pytest.mark.parametrize(
+    "status",
+    [None, "Not run", "Not verified", "Unsigned", "Signer untrusted", "Valid signature"],
+)
+def test_file_review_keeps_c2pa_coverage_and_metadata_neutral_for_ktp(status):
+    checks = [
+        ("Stored file integrity", "Consistent", "Matches stored snapshot."),
+        ("EXIF metadata", "Not available", "No embedded EXIF."),
+        ("Software metadata", "Observed", "Synthetic editor."),
+        ("File structure", "Readable", "Image decoded."),
+    ]
+    if status is not None:
+        checks.append((C2PA_CHECK, status, "Recorded C2PA evidence."))
+    result = summarize_file_checks(checks)
+    assert result.priority == "No file alerts"
+    assert result.c2pa_status == (status or "Not run")
+    assert not any(result.row_priorities)
+
+
+@pytest.mark.parametrize(
+    "new_finding, binding_mismatch, expected",
+    [
+        (None, False, "Photo quality review"),
+        (
+            (C2PA_CHECK, "Invalid signature", "Certificate validity problem"),
+            False,
+            "Provenance review",
+        ),
+        (("File structure", "Review", "Image could not be decoded"), False, "Replacement needed"),
+        (
+            (C2PA_CHECK, "Invalid signature", "Recorded binding error"),
+            True,
+            "High provenance alert",
+        ),
+        (("Stored file integrity", "Review", "Snapshot mismatch"), False, "Integrity blocked"),
+    ],
+)
+def test_file_review_ranks_findings_and_keeps_each_row_priority(
+    new_finding, binding_mismatch, expected
+):
+    checks = [
+        ("Lighting", "Consider retake", "Too dark."),
+        ("Contrast", "Consider retake", "Too little contrast."),
+    ]
+    if new_finding is not None:
+        checks.insert(1, new_finding)
+
+    result = summarize_file_checks(checks, binding_mismatch=binding_mismatch)
+    assert result.priority == expected
+    assert result.row_priorities[0] == "Photo quality review"
+    assert result.row_priorities[-1] == "Photo quality review"
+    if new_finding is not None:
+        assert result.row_priorities[1] == expected
+
+
+def test_file_review_reads_v5_binding_mismatch_from_saved_evidence():
+    checks = [(C2PA_CHECK, "Invalid signature", BINDING_MISMATCH_EVIDENCE)]
+    assert summarize_file_checks(checks, version=5).priority == "High provenance alert"
+    assert summarize_file_checks(checks, version=6).priority == "Provenance review"

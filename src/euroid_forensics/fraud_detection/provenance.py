@@ -1,9 +1,13 @@
 """Local file observations; never an authenticity or fraud decision."""
 
 import hashlib
+from collections.abc import Sequence
+from dataclasses import dataclass
 
 from euroid_forensics.fraud_detection.signed_provenance import (
+    BINDING_MISMATCH_EVIDENCE,
     C2PA_CHECK,
+    INVALID_SIGNATURE,
     NOT_VERIFIED,
     validate_signed_provenance,
 )
@@ -16,8 +20,54 @@ from euroid_forensics.image_processing.loading import (
 from euroid_forensics.image_processing.metadata import metadata_checks
 from euroid_forensics.image_processing.quality import assess_quality
 
-FILE_CHECK_VERSION = 5
+FILE_CHECK_VERSION = 6
 PHOTO_QUALITY_RETAKE = "Consider retake"
+FILE_REVIEW_ORDER = (
+    "Integrity blocked",
+    "High provenance alert",
+    "Replacement needed",
+    "Provenance review",
+    "Photo quality review",
+)
+QUALITY_CHECKS = {"Sharpness", "Lighting", "Contrast"}
+REPLACEMENT_CHECKS = {"File size", "Stored photo", "File structure"}
+
+
+@dataclass(frozen=True)
+class FileReviewSummary:
+    priority: str
+    c2pa_status: str
+    row_priorities: tuple[str, ...]
+
+
+def summarize_file_checks(
+    checks: Sequence[Sequence[str]],
+    *,
+    version: int | None = None,
+    binding_mismatch: bool = False,
+) -> FileReviewSummary:
+    """Prioritize the recorded findings for the KTP pilot intake."""
+    priorities = []
+    c2pa_status = "Not run"
+    for name, status, evidence in checks:
+        priority = ""
+        if name == "Stored file integrity" and status == "Review":
+            priority = "Integrity blocked"
+        elif name in REPLACEMENT_CHECKS and status == "Review":
+            priority = "Replacement needed"
+        elif name == C2PA_CHECK:
+            c2pa_status = status
+            if status == INVALID_SIGNATURE:
+                # Version 5 reports saved the binding outcome only as this exact message.
+                known_mismatch = binding_mismatch or (
+                    version == 5 and evidence == BINDING_MISMATCH_EVIDENCE
+                )
+                priority = "High provenance alert" if known_mismatch else "Provenance review"
+        elif name in QUALITY_CHECKS and status == PHOTO_QUALITY_RETAKE:
+            priority = "Photo quality review"
+        priorities.append(priority)
+    highest = next((level for level in FILE_REVIEW_ORDER if level in priorities), "No file alerts")
+    return FileReviewSummary(highest, c2pa_status, tuple(priorities))
 
 
 def inspect_file(
@@ -69,7 +119,10 @@ def inspect_file(
     else:
         if asset is not None and asset.sha256 == digest:
             checks.extend(_photo_quality_checks(asset))
-        checks.append(validate_signed_provenance(data, mime_type))
+        signature = validate_signed_provenance(data, mime_type)
+        checks.append((C2PA_CHECK, signature.status, signature.evidence))
+        if signature.binding_mismatch:
+            report["c2pa_binding_mismatch"] = True
     return report
 
 

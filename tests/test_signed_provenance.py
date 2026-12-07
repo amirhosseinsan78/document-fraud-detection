@@ -1,4 +1,5 @@
 import hashlib
+import json
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 
@@ -132,6 +133,8 @@ def test_invalid_binding_beats_an_untrusted_signer(signer_material, monkeypatch)
     start, end = idat(signed)
     new_start, new_end = idat(replacement)
     changed = signed[:start] + replacement[new_start:new_end] + signed[end:]
+    report = inspect_file(changed, hashlib.sha256(changed).hexdigest())
+    assert report["c2pa_binding_mismatch"] is True
     assert _check(changed) == (
         "Invalid signature",
         "The signed content binding does not match this photo.",
@@ -154,3 +157,27 @@ def test_unreadable_trust_configuration_is_not_reported_as_unsigned(monkeypatch)
 
     monkeypatch.setattr(signed_provenance, "_trust_anchors", unavailable)
     assert _check(_photo("JPEG"))[0] == "Not verified"
+
+
+@pytest.mark.parametrize(
+    "failure, evidence",
+    [
+        ("claimSignature.outsideValidity", "outside its validity period"),
+        ("claimSignature.mismatch", "did not match the claim"),
+    ],
+)
+def test_c2pa_reports_specific_signature_failure_as_provenance_review(
+    signer_material, monkeypatch, failure, evidence
+):
+    signed = _sign(_photo("JPEG"), "image/jpeg", signer_material)
+    verifier_report = {
+        "validation_state": "Invalid",
+        "validation_results": {"activeManifest": {"failure": [{"code": failure}]}},
+    }
+    monkeypatch.setattr(c2pa.Reader, "json", lambda _: json.dumps(verifier_report))
+    report = inspect_file(signed, hashlib.sha256(signed).hexdigest())
+    assert not report.get("c2pa_binding_mismatch")
+    name, status, detail = report["checks"][-1]
+    assert name == "Signed provenance (C2PA)"
+    assert status == "Invalid signature"
+    assert evidence in detail
