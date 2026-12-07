@@ -1,8 +1,10 @@
-# EuroID Forensics
+# تشخیص جعل مدارک
 
-Local desktop software for forensic analysis and fraud detection of European identity cards.
+هدف این ابزار دسکتاپ، بررسی نشانه‌های جعل در انواع مدارک و دستکاری در عکس‌های مستقل است. اولویت با پاسپورت، کارت هویت، گواهینامه و مجوز اقامت است. قواعد بررسی هر مدرک به کشور صادرکننده و نسخهٔ آن وابسته‌اند. مدارک اثبات نشانی مانند قبض خدمات و صورت‌حساب بانکی نیز در دامنهٔ محصول قرار دارند.
 
 **Status: MVP v0.1, first runnable desktop phase.** Local image review and quality heuristics are implemented. OCR, MRZ validation, official document profiles and fraud classification are extension contracts only and are explicitly shown as not run / unsupported.
+
+[نقطهٔ عطف اول — طراحی پایلوت تشخیص جعل مدارک](https://github.com/amirhosseinsan78/euroid-forensics/milestone/2) چهار خروجی دارد: انتخاب پروفایل هویتی، تعریف پایلوت اثبات نشانی، طراحی ارزیابی عکس و برنامهٔ پیاده‌سازی.
 
 Target: 64-bit Windows 10 (1809+) / Windows 11, Python 3.12+. Stack: PySide6, OpenCV, Pillow, NumPy and SQLite. The tested environment and remaining platform checks are recorded in [validation](docs/validation.md). PySide6 is capped below 6.13 to retain the Windows 10 target; see [Qt's platform support](https://doc.qt.io/qt-6.12/windows.html).
 
@@ -10,9 +12,9 @@ Repository: [amirhosseinsan78/euroid-forensics](https://github.com/amirhosseinsa
 
 ## Scope
 
-Assist a human examiner in reviewing visible anomalies in lawfully obtained images of European identity cards. Image observations cannot establish document authenticity or identity. Unsupported document versions and poor images must produce an inconclusive result.
+Assist a human examiner in reviewing visible anomalies in lawfully obtained document images and standalone photographs. Document-specific checks depend on the issuing country or authority, document type and version. Photo review covers evidence of image alteration. Image observations cannot establish document authenticity or identity. Unsupported document versions and poor images must produce an inconclusive result.
 
-MVP v0.1 will support a deliberately selected, documented subset of document versions; universal European coverage is not promised. See [architecture](docs/architecture.md), [limitations](docs/authenticity-limitations.md), [backlog](docs/backlog.md) and [dependency notices](THIRD_PARTY_NOTICES.md).
+MVP v0.1 will support a deliberately selected, documented subset of document versions; the pilot planning milestone records which profiles have sufficient references and evaluation samples. See [architecture](docs/architecture.md), [limitations](docs/authenticity-limitations.md), [backlog](docs/backlog.md) and [dependency notices](THIRD_PARTY_NOTICES.md).
 
 ## Install and run on Windows
 
