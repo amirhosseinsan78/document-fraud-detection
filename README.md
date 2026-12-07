@@ -4,11 +4,11 @@
 
 **Status: MVP v0.1, first runnable desktop phase.** Local image review and quality heuristics are implemented. OCR, MRZ validation, official document profiles and fraud classification are extension contracts only and are explicitly shown as not run / unsupported.
 
-[نقطهٔ عطف اول — طراحی پایلوت تشخیص جعل مدارک](https://github.com/amirhosseinsan78/euroid-forensics/milestone/2) چهار خروجی دارد: انتخاب پروفایل هویتی، تعریف پایلوت اثبات نشانی، طراحی ارزیابی عکس و برنامهٔ پیاده‌سازی.
+[نقطهٔ عطف اول — طراحی پایلوت تشخیص جعل مدارک](https://github.com/amirhosseinsan78/document-fraud-detection/milestone/2) چهار خروجی دارد: انتخاب پروفایل هویتی، تعریف پایلوت اثبات نشانی، طراحی ارزیابی عکس و برنامهٔ پیاده‌سازی.
 
 Target: 64-bit Windows 10 (1809+) / Windows 11, Python 3.12+. Stack: PySide6, OpenCV, Pillow, NumPy and SQLite. The tested environment and remaining platform checks are recorded in [validation](docs/validation.md). PySide6 is capped below 6.13 to retain the Windows 10 target; see [Qt's platform support](https://doc.qt.io/qt-6.12/windows.html).
 
-Repository: [amirhosseinsan78/euroid-forensics](https://github.com/amirhosseinsan78/euroid-forensics) is **Public**; code, issues, PRs and Actions history are publicly readable. Management: [EuroID Forensics project](https://github.com/users/amirhosseinsan78/projects/1), [MVP v0.1 milestone](https://github.com/amirhosseinsan78/euroid-forensics/milestone/1), [six development issues](https://github.com/amirhosseinsan78/euroid-forensics/issues). Project-board access is managed separately from repository visibility.
+Repository: [amirhosseinsan78/document-fraud-detection](https://github.com/amirhosseinsan78/document-fraud-detection) is **Public**; code, issues, PRs and Actions history are publicly readable. Management: [EuroID Forensics project](https://github.com/users/amirhosseinsan78/projects/1), [MVP v0.1 milestone](https://github.com/amirhosseinsan78/document-fraud-detection/milestone/1), [development issues](https://github.com/amirhosseinsan78/document-fraud-detection/issues). Project-board access is managed separately from repository visibility.
 
 ## Scope
 
@@ -21,8 +21,8 @@ MVP v0.1 will support a deliberately selected, documented subset of document ver
 Install 64-bit Python 3.12 or newer with pip and the Python launcher. In PowerShell:
 
 ```powershell
-git clone https://github.com/amirhosseinsan78/euroid-forensics.git
-cd euroid-forensics
+git clone https://github.com/amirhosseinsan78/document-fraud-detection.git
+cd document-fraud-detection
 git switch feat/mvp-desktop-shell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -c requirements/windows-py312.constraints.txt -e ".[dev]"
