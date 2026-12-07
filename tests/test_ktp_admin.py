@@ -418,3 +418,53 @@ def test_document_consistency_follows_the_selected_ocr_source(qtbot, saved_case)
     assert "Jakarta Pusat › Gambir › Gambir" in table.item(address_row, 2).text()
     assert dialog.consistency_note.text().startswith("Submission OCR")
     assert repo.load_review(case.case_id).status == case.status
+
+
+@pytest.mark.parametrize(
+    "state, province_score, village, expected, detail",
+    [
+        (
+            "Unreadable",
+            99,
+            "Hariang",
+            "Provisional match",
+            "Banten › Kabupaten Lebak › Sobang › Hariang",
+        ),
+        ("Unreadable", 99, "Bejod", "Provisional mismatch", "different parent"),
+        ("Unreadable", 50, "Hariang", "Needs manual review", "Provinsi"),
+        ("Not printed", 99, "Hariang", "Needs manual review", "Provinsi"),
+    ],
+)
+def test_address_checks_reliable_ocr_only_province_without_confirming_it(
+    qtbot, saved_case, state, province_score, village, expected, detail
+):
+    repo, image, values = saved_case
+    values.update(province="Banten", city="Lebak", district="Sobang", village=village)
+    address_states = {"province": state}
+    fields = validate_fields(values, address_states)
+    readings = {key: [(value, 99)] for key, value in values.items()}
+    readings["province"] = [("BANTEN", province_score)]
+    comparison = compare_fields(fields, readings)
+    repo.submit(
+        "address-review",
+        values,
+        address_states,
+        image,
+        hashlib.sha256(image).hexdigest(),
+        ocr=comparison,
+    )
+
+    dialog = CaseReviewDialog(repo, "address-review")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.card.asset is not None)
+    dialog.tabs.setCurrentWidget(dialog.consistency_tab)
+    table = dialog.consistency_table
+    [address] = table.findItems("Administrative address", Qt.MatchFlag.MatchExactly)
+    assert table.item(address.row(), 1).text() == expected
+    evidence = table.item(address.row(), 2).text()
+    assert detail in evidence
+    assert ("OCR only: Provinsi = BANTEN" in evidence) == expected.startswith("Provisional")
+    case = repo.load_review("address-review")
+    assert case.fields["province"] == {"state": state, "value": None}
+    assert case.status == "Pending review"

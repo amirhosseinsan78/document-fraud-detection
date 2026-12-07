@@ -5,7 +5,10 @@ import unicodedata
 from collections.abc import Mapping
 from datetime import date, datetime
 
-from euroid_forensics.document_validation.indonesia_regions import assess_administrative_address
+from euroid_forensics.document_validation.indonesia_regions import (
+    ADDRESS_LEVELS,
+    assess_administrative_address,
+)
 
 CONSISTENT = "Consistent"
 INCONSISTENT = "Inconsistent"
@@ -13,7 +16,10 @@ REVIEW = "Needs manual review"
 
 
 def assess_ktp_consistency(
-    values: Mapping[str, str], *, today: date | None = None
+    values: Mapping[str, str],
+    *,
+    today: date | None = None,
+    address_candidates: Mapping[str, str] | None = None,
 ) -> list[tuple[str, str, str]]:
     """Check comparable printed values. These observations do not change case decisions."""
     birth = _read_date(values.get("birth_date", ""))
@@ -28,8 +34,25 @@ def assess_ktp_consistency(
     else:
         chronology = (CONSISTENT, "The issue date is on or after birth and is not in the future.")
     findings.append(("Birth and issue dates", *chronology))
-    findings.append(("Administrative address", *assess_administrative_address(values)))
+    findings.append(("Administrative address", *_assess_address(values, address_candidates or {})))
     return findings
+
+
+def _assess_address(values: Mapping[str, str], candidates: Mapping[str, str]) -> tuple[str, str]:
+    address = dict(values)
+    provisional = []
+    for key, label in ADDRESS_LEVELS:
+        if not address.get(key) and (candidate := candidates.get(key)):
+            address[key] = candidate
+            provisional.append(f"{label} = {candidate}")
+    result, evidence = assess_administrative_address(address)
+    if provisional:
+        result = {
+            CONSISTENT: "Provisional match",
+            INCONSISTENT: "Provisional mismatch",
+        }.get(result, result)
+        evidence += f" OCR only: {', '.join(provisional)}. Confirm on the original card."
+    return result, evidence
 
 
 def _read_date(value: str) -> date | None:

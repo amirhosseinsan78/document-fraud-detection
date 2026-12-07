@@ -85,8 +85,10 @@ and 83,762 villages or urban wards. It compares the full administrative path in 
 [pinned wilayah snapshot](https://github.com/cahyadsn/wilayah/blob/d68e8d5516f969d1905d0b2940f20034becb0db7/db/wilayah.sql)
 based on [Kemendagri's 2025 reference](https://peraturan.bpk.go.id/Details/322942/keputusan-mendagri-no-nomor-30022-2138-tahun).
 Unknown or ambiguous names are sent for manual review. Known areas under a different
-parent are reported as inconsistent. Confirmation of a person's residence or NIK issuance
-requires independent evidence.
+parent are reported as inconsistent. For an unreadable form field with a reliable OCR
+reading, the address row shows a provisional result and names the field to verify on the
+original card. Confirmation of a person's residence or NIK issuance requires independent
+evidence.
 
 This first slice is a local workspace for synthetic cases. It saves submitted
 fields and original image bytes in a separate SQLite file next to the report

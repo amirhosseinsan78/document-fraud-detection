@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from euroid_forensics.document_validation.indonesia_regions import ADDRESS_LEVELS
 from euroid_forensics.document_validation.ktp_consistency import assess_ktp_consistency
 from euroid_forensics.domain.ktp_intake import FIELDS
 from euroid_forensics.fraud_detection.model_runner import run_models
@@ -44,6 +45,7 @@ from euroid_forensics.ocr.ktp import (
     FORMAT_MATCH,
     MATCH,
     MISMATCH,
+    NO_COMPARABLE_SUBMITTED,
     NO_VALUE,
     OCR_ONLY,
     UNCERTAIN,
@@ -539,13 +541,35 @@ class CaseReviewDialog(QDialog):
             if isinstance(value, str):
                 matching_values[key] = value
 
+        address_candidates = {}
+        if self.case is not None:
+            for key, _ in ADDRESS_LEVELS:
+                entry = self.case.fields.get(key, {})
+                check = checks.get(key, {})
+                if (
+                    isinstance(entry, dict)
+                    and not entry.get("value")
+                    and entry.get("state") in {"Unreadable", "not supplied"}
+                    and isinstance(check, dict)
+                    and (
+                        check.get("status") == OCR_ONLY
+                        or (
+                            check.get("status") == UNCERTAIN
+                            and check.get("reason") == NO_COMPARABLE_SUBMITTED
+                        )
+                    )
+                ):
+                    value = check.get("value")
+                    if isinstance(value, str) and value.strip():
+                        address_candidates[key] = value
+
         source = "Admin OCR" if admin_run else "Submission OCR"
         self.consistency_note.setText(
             f"{source} · Uses fields that agree with the submitted form. "
-            "Change the source in OCR Comparison. "
-            "The offline address reference covers all 38 provinces."
+            "Address checks can show a provisional result from clear OCR-only readings. "
+            "Change the source in OCR Comparison."
         )
-        findings = assess_ktp_consistency(matching_values)
+        findings = assess_ktp_consistency(matching_values, address_candidates=address_candidates)
         self.consistency_table.setRowCount(len(findings))
         for row, finding in enumerate(findings):
             for column, value in enumerate(finding):

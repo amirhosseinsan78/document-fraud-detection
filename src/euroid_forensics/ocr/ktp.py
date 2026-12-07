@@ -25,6 +25,7 @@ MISMATCH = "Mismatch"
 UNCERTAIN = "Needs manual review"
 NOT_CHECKED = "Not checked"
 OCR_ONLY = "Read by OCR only"
+NO_COMPARABLE_SUBMITTED = "No comparable submitted value"
 FORMAT_MATCH = "Match (format only)"
 NO_VALUE = "No value detected"
 
@@ -420,7 +421,7 @@ def compare_fields(fields, readings, *, engine=None, note=None, evidence=None):
             elif not reliable:
                 reason = "Low recognition or field-assignment confidence"
             else:
-                reason = "No comparable submitted value"
+                reason = NO_COMPARABLE_SUBMITTED
         elif status == NO_VALUE:
             reason = (
                 "Label detected, but no value read; may be blank or unreadable. Inspect original."
