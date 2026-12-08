@@ -16,6 +16,9 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
 )
 
 from euroid_forensics.fraud_detection.dataset_lab import (
@@ -24,7 +27,8 @@ from euroid_forensics.fraud_detection.dataset_lab import (
     read_manifest,
     require_benchmark_auc,
 )
-from euroid_forensics.ui.resizable import dialog_workspace
+from euroid_forensics.ui.resizable import dialog_workspace, scrollable_workspace
+from euroid_forensics.ui.validation_results import ValidationResults
 from euroid_forensics.ui.worker import Worker
 
 
@@ -33,7 +37,14 @@ class DatasetLab(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Dataset & Calibration Lab · research only")
         self.worker = None
-        layout = dialog_workspace(self, 850, 600)
+        outer = dialog_workspace(self, 1050, 650, scroll=False)
+        self.tabs = QTabWidget()
+        outer.addWidget(self.tabs)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.tabs.addTab(scrollable_workspace(page), "Run benchmark")
+        self.validation_results = ValidationResults()
+        self.tabs.addTab(scrollable_workspace(self.validation_results), "Validation Results")
         note = QLabel(
             "FantasyID research benchmark only. Results do not activate a KTP-el risk profile. "
             "Use publisher-verified labels and independent source groups."
