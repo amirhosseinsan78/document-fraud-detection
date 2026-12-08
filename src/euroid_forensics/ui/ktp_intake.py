@@ -221,9 +221,19 @@ class KtpIntakeDialog(QDialog):
         viewer.setMinimumSize(160, 120)
         layout.addWidget(viewer, 1)
         controls = QHBoxLayout()
-        controls.addWidget(_button("−", lambda: viewer.zoom(1 / 1.25)))
-        controls.addWidget(_button("Fit", viewer.fit_image))
-        controls.addWidget(_button("+", lambda: viewer.zoom(1.25)))
+        controls.setSpacing(5)
+        controls.addStretch()
+        for text, callback, name, width in (
+            ("-", lambda: viewer.zoom(1 / 1.25), "Zoom out", 30),
+            ("Fit", viewer.fit_image, "Fit image", 46),
+            ("+", lambda: viewer.zoom(1.25), "Zoom in", 30),
+        ):
+            button = _button(text, callback)
+            button.setObjectName("previewControl")
+            button.setAccessibleName(name)
+            button.setToolTip(name)
+            button.setFixedSize(width, 28)
+            controls.addWidget(button)
         layout.addLayout(controls)
         return panel, viewer
 
@@ -314,6 +324,7 @@ class KtpIntakeDialog(QDialog):
         self.photo_status.setObjectName("eyebrow")
         box.addWidget(self.photo_status)
         self.confirm_side = QCheckBox("I confirm this photo shows the portrait and NIK.")
+        self.confirm_side.setObjectName("intakeConfirm")
         self.confirm_side.setEnabled(False)
         box.addWidget(self.confirm_side)
         return page
@@ -333,15 +344,22 @@ class KtpIntakeDialog(QDialog):
         header = self.review_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.review_table.setColumnWidth(2, 172)
+        header.setMinimumSectionSize(85)
+        self.review_table.setObjectName("intakeReviewTable")
         header.sectionResized.connect(lambda *_: self.review_table.resizeRowsToContents())
         splitter.addWidget(self.review_table)
         splitter.setChildrenCollapsible(False)
-        splitter.setSizes([400, 700])
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 4)
+        splitter.setSizes([350, 750])
+        self.review_splitter = splitter
         box.addWidget(splitter, 1)
         self.confirm_fields = QCheckBox(
             "I reviewed the photo and confirm the final field values or marked unreadable fields."
         )
+        self.confirm_fields.setObjectName("intakeConfirm")
         box.addWidget(self.confirm_fields)
         return page
 
@@ -488,6 +506,9 @@ class KtpIntakeDialog(QDialog):
                 status = "Check manually"
             for col, text in enumerate((field.label, value, status)):
                 item = QTableWidgetItem(text)
+                if col == 2:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    item.setToolTip(text)
                 if col == 2 and status in {"Check manually", "Edited / marked"}:
                     item.setForeground(
                         QColor("#f4cb75")
