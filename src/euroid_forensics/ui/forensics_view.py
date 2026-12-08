@@ -3,10 +3,9 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
-    QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
-    QProgressBar,
     QPushButton,
     QSizePolicy,
     QSlider,
@@ -20,6 +19,7 @@ from euroid_forensics.fraud_detection.risk_engine import assess_risk
 from euroid_forensics.fraud_detection.score_summary import summarize_scores
 from euroid_forensics.fraud_detection.visualization import render_map
 from euroid_forensics.ui.image_view import ImageView
+from euroid_forensics.ui.resizable import AdaptiveToolbar
 
 
 class ForensicsView(QWidget):
@@ -27,8 +27,24 @@ class ForensicsView(QWidget):
         super().__init__(parent)
         self.asset = None
         self.results = {}
+        self.results_table = results_table
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        calibration = QFrame()
+        calibration.setObjectName("card")
+        calibration_layout = QVBoxLayout(calibration)
+        calibration_layout.setContentsMargins(12, 8, 12, 8)
+        calibration_layout.setSpacing(3)
+        self.risk_heading = QLabel("KTP-el calibration")
+        heading_font = self.risk_heading.font()
+        heading_font.setBold(True)
+        self.risk_heading.setFont(heading_font)
+        calibration_layout.addWidget(self.risk_heading)
+        self.risk_note = QLabel()
+        self.risk_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.risk_note.setWordWrap(True)
+        calibration_layout.addWidget(self.risk_note)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         layout.addWidget(self.splitter, 1)
@@ -37,12 +53,11 @@ class ForensicsView(QWidget):
         image_layout.setContentsMargins(4, 4, 4, 4)
         image_layout.setSpacing(4)
         sidebar = QWidget()
-        sidebar.setMinimumWidth(280)
+        sidebar.setMinimumWidth(340)
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(8, 4, 4, 4)
         side.setSpacing(6)
-        controls = QFormLayout()
-        controls.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        side.addWidget(calibration)
         self.model = QComboBox()
         self.model.setAccessibleName("Select forensic model")
         self.mode = QComboBox()
@@ -60,31 +75,30 @@ class ForensicsView(QWidget):
         self.fit = QPushButton("Fit")
         self.viewer = ImageView()
         self.viewer.setAccessibleName("Forensic evidence image, wheel to zoom")
-        self.model.setMinimumContentsLength(16)
+        self.model.setMinimumContentsLength(9)
         self.model.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        self.mode.setMinimumContentsLength(17)
+        self.mode.setMinimumContentsLength(12)
         self.mode.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        controls.addRow("Model", self.model)
-        controls.addRow("View", self.mode)
-        controls.addRow(self.opacity_label, self.opacity)
-        side.addLayout(controls)
-        self.signal_label = QLabel("Tamper signal: — / 100")
-        self.signal_label.setWordWrap(True)
-        self.signal_label.setTextFormat(Qt.TextFormat.PlainText)
-        side.addWidget(self.signal_label)
-        self.signal_bar = QProgressBar()
-        self.signal_bar.setRange(0, 10000)
-        self.signal_bar.setTextVisible(False)
-        self.signal_bar.setFixedHeight(8)
-        self.signal_bar.setAccessibleName("Strongest raw model response, not probability")
-        self.signal_bar.setToolTip(
-            "Maximum of available raw image scores on a 0–100 display scale. Not a combined probability or validated risk score."
-        )
-        side.addWidget(self.signal_bar)
+        model_group = QWidget()
+        model_row = QHBoxLayout(model_group)
+        model_row.setContentsMargins(0, 0, 0, 0)
+        model_row.addWidget(QLabel("Model"))
+        model_row.addWidget(self.model, 1)
+        mode_group = QWidget()
+        mode_row = QHBoxLayout(mode_group)
+        mode_row.setContentsMargins(0, 0, 0, 0)
+        mode_row.addWidget(QLabel("View"))
+        mode_row.addWidget(self.mode, 1)
+        opacity_group = QWidget()
+        opacity_row = QHBoxLayout(opacity_group)
+        opacity_row.setContentsMargins(0, 0, 0, 0)
+        self.opacity.setMinimumWidth(64)
+        opacity_row.addWidget(self.opacity_label)
+        opacity_row.addWidget(self.opacity, 1)
         self.comparison_note = QLabel()
         self.comparison_note.setWordWrap(True)
         self.comparison_note.setTextFormat(Qt.TextFormat.PlainText)
@@ -92,21 +106,16 @@ class ForensicsView(QWidget):
         self.comparison_note.setToolTip(
             "Models have different response scales. This descriptive gap is not a calibrated disagreement probability or risk threshold. Compare localization maps and independent evidence."
         )
-        side.addWidget(self.comparison_note)
-        self.risk_note = QLabel("Risk: Inconclusive · manual review")
-        self.risk_note.setTextFormat(Qt.TextFormat.PlainText)
-        self.risk_note.setWordWrap(True)
-        side.addWidget(self.risk_note)
         self.note = QLabel("Run a model to obtain visual evidence.")
         self.note.setWordWrap(True)
         self.note.setTextFormat(Qt.TextFormat.PlainText)
-        side.addWidget(self.note)
         if results_table is not None:
-            side.addWidget(QLabel("Model execution results"))
-            side.addWidget(results_table, 1)
-        else:
-            side.addStretch()
-        zoom = QHBoxLayout()
+            side.addWidget(results_table)
+        side.addWidget(self.comparison_note)
+        side.addStretch()
+        zoom_group = QWidget()
+        zoom = QHBoxLayout(zoom_group)
+        zoom.setContentsMargins(0, 0, 0, 0)
         zoom.setSpacing(4)
         self.zoom_out = QPushButton("−")
         self.zoom_in = QPushButton("+")
@@ -119,14 +128,27 @@ class ForensicsView(QWidget):
         self.actual_size.setToolTip("Display at original pixel scale")
         for widget in (self.zoom_out, self.zoom_in, self.fit, self.fit_width, self.actual_size):
             zoom.addWidget(widget)
-        zoom.addStretch()
-        image_layout.addLayout(zoom)
+            widget.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        zoom_group.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        preview_controls = AdaptiveToolbar(zoom_group, opacity_group)
+        map_controls = AdaptiveToolbar(model_group, mode_group)
+        image_panel.setMinimumWidth(
+            max(
+                group.minimumSizeHint().width()
+                for group in (zoom_group, opacity_group, model_group, mode_group)
+            )
+            + 8
+        )
+        for toolbar in (map_controls, preview_controls):
+            toolbar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            image_layout.addWidget(toolbar)
         image_layout.addWidget(self.viewer, 1)
+        image_layout.addWidget(self.note)
         self.splitter.addWidget(image_panel)
         self.splitter.addWidget(sidebar)
         self.splitter.setStretchFactor(0, 3)
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([750, 340])
+        self.splitter.setSizes([680, 400])
         self.zoom_out.clicked.connect(lambda: self.viewer.zoom(0.8))
         self.zoom_in.clicked.connect(lambda: self.viewer.zoom(1.25))
         self.fit_width.clicked.connect(self.viewer.fit_width)
@@ -139,64 +161,36 @@ class ForensicsView(QWidget):
 
     def resizeEvent(self, event):
         orientation = (
-            Qt.Orientation.Horizontal if event.size().width() >= 720 else Qt.Orientation.Vertical
+            Qt.Orientation.Horizontal if event.size().width() >= 820 else Qt.Orientation.Vertical
         )
         if self.splitter.orientation() != orientation:
             self.splitter.setOrientation(orientation)
             self.splitter.setSizes(
-                [650, 300] if orientation == Qt.Orientation.Horizontal else [350, 220]
+                [650, 390] if orientation == Qt.Orientation.Horizontal else [350, 160]
             )
         super().resizeEvent(event)
 
-    def set_results(self, asset, results, *, assessment=None):
+    def set_results(self, asset, results, *, assessment=None, basis=""):
         self.asset = asset
         summary = summarize_scores(results, getattr(asset, "sha256", None))
-        strongest = summary["strongest"]
-        coverage = f"{summary['coverage']}/{summary['expected']} scores"
-        self.signal_label.setText(
-            f"Strongest tamper signal: {strongest:.2f}/100 · {coverage}"
-            if strongest is not None
-            else f"Tamper signal: unavailable · {coverage}"
-        )
-        self.signal_bar.setVisible(strongest is not None)
-        self.signal_bar.setValue(round(strongest * 100) if strongest is not None else 0)
         spread = summary["spread"]
-        scores = summary["scores"]
-        if spread is None:
-            self.comparison_note.setText(
-                "Model comparison unavailable: two unique source-matched scores are required."
+        comparison = (
+            "Score comparison requires both models."
+            if spread is None
+            else f"Raw score gap: {spread:.2f} points"
+        )
+        if self.results_table is None:
+            scores = " · ".join(
+                f"{name} {score:.2f}/100" for name, score in summary["scores"].items()
             )
-        else:
-            self.comparison_note.setText(
-                f"DiffNet {scores['DiffNet']:.2f}/100 | TruFor {scores['TruFor']:.2f}/100\n"
-                f"Raw score gap: {spread:.2f} points. Compare maps during manual review; "
-                "agreement does not establish authenticity."
-            )
+            comparison = "\n".join(filter(None, (scores, comparison)))
+        self.comparison_note.setText(comparison)
         risk = (
             assessment
             if isinstance(assessment, dict)
             else assess_risk(results, getattr(asset, "sha256", None))
         )
-        level = risk.get("level", "Inconclusive")
-        score = risk.get("score")
-        label = f"Risk: {level}" + (
-            f" · Fusion index {score * 100:.2f}/100" if isinstance(score, (float, int)) else ""
-        )
-        self.risk_note.setText(
-            label + "\n" + risk.get("reason", "") + "\n" + risk.get("action", "Manual review")
-        )
-        self.risk_note.setToolTip(
-            "Research-only decision support. Never an automatic authenticity or identity decision."
-            + (f"\nProfile SHA-256: {risk['profile_id']}" if risk.get("profile_id") else "")
-        )
-        dark = self.palette().base().color().lightness() < 128
-        colors = {
-            "Low": "#72c8a4" if dark else "#196744",
-            "Medium": "#f4cb75" if dark else "#946200",
-            "High": "#f5a36a" if dark else "#a04a10",
-            "Critical": "#ff9292" if dark else "#a02323",
-        }
-        self.risk_note.setStyleSheet(f"color: {colors[level]};" if level in colors else "")
+        self.set_assessment(risk, basis=basis)
         self.results = {
             r["model"]: r
             for r in results
@@ -220,6 +214,29 @@ class ForensicsView(QWidget):
         self.model.setCurrentIndex(max(0, self.model.findData(selected)))
         self.model.blockSignals(False)
         self._model_changed()
+
+    def set_assessment(self, risk, *, basis=""):
+        self.risk_heading.setText("KTP-el calibration" + (f" · {basis}" if basis else ""))
+        level = risk.get("level", "Inconclusive")
+        score = risk.get("score")
+        label = f"Risk: {level}" + (
+            f" · Fusion index {score * 100:.2f}/100" if isinstance(score, (float, int)) else ""
+        )
+        self.risk_note.setText(
+            label + "\n" + " ".join(filter(None, (risk.get("reason"), risk.get("action"))))
+        )
+        self.risk_note.setToolTip(
+            "Research-only decision support. Never an automatic authenticity or identity decision."
+            + (f"\nProfile SHA-256: {risk['profile_id']}" if risk.get("profile_id") else "")
+        )
+        dark = self.palette().base().color().lightness() < 128
+        colors = {
+            "Low": "#72c8a4" if dark else "#196744",
+            "Medium": "#f4cb75" if dark else "#946200",
+            "High": "#f5a36a" if dark else "#a04a10",
+            "Critical": "#ff9292" if dark else "#a02323",
+        }
+        self.risk_note.setStyleSheet(f"color: {colors[level]};" if level in colors else "")
 
     def _model_changed(self, *_):
         self.mode.blockSignals(True)

@@ -200,7 +200,11 @@ def stored_assessment(results, source_sha256, saved):
 
 def assess_local_risk(results, source_sha256):
     try:
-        return assess_risk(results, source_sha256, load_profile())
+        profile = load_profile()
+        result = assess_risk(results, source_sha256, profile)
+        if profile is None and result["coverage"] == len(MODELS):
+            result["reason"] = "Risk uncalibrated: no active KTP-el profile was found."
+        return result
     except (OSError, ValueError, TypeError):
         result = assess_risk(results, source_sha256)
         result["reason"] = "Risk profile could not be read."

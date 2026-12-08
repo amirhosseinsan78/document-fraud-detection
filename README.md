@@ -6,7 +6,43 @@
 
 هدف این ابزار دسکتاپ، بررسی نشانه‌های جعل در انواع مدارک و دستکاری در عکس‌های مستقل است. اولویت با پاسپورت، کارت هویت، گواهینامه و مجوز اقامت است. قواعد بررسی هر مدرک به کشور صادرکننده و نسخهٔ آن وابسته‌اند. مدارک اثبات نشانی مانند قبض خدمات و صورت‌حساب بانکی نیز در دامنهٔ محصول قرار دارند.
 
-**Status: MVP v0.1, desktop and KTP-el pilot.** Local image review and quality heuristics are implemented. The KTP-el intake can compare printed fields using optional offline OCR. The preliminary image workspace still reports OCR and MRZ as inactive.
+**Status: desktop MVP v0.1 — Indonesia KTP-el pilot, under active development.** The local intake, case review and evidence workflow are implemented. No production authenticity classifier, multi-country release or official issuer verification is available.
+
+## Current capabilities
+
+| Component | Status |
+| --- | --- |
+| KTP-el intake and admin queue | OCR comparison, correction and resubmission, explicit reviewer decisions; recent-case filtering |
+| File forensics | SHA-256, bounded decoding, metadata, photo quality and optional C2PA verification |
+| OCR | Optional local Tesseract and RapidOCR admin adapter; source-bound comparisons and field-level evidence |
+| Document rules | Versioned KTP-el rule profile, chronology and offline administrative consistency |
+| Image forensics | Optional local DiffNet / TruFor adapters, raw responses and localization maps; verified configuration required |
+| Visual validation | Candidate outline on original photo; no official template verification |
+| Evidence overview | Source, status, observation and limitations across local checks |
+| Investigation report | Read-only preview and explicit local text export |
+| Calibration | Research-only evaluation tools; no validated operational KTP risk profile |
+
+See [project roadmap](https://github.com/amirhosseinsan78/document-fraud-detection/issues/12) and [open issues](https://github.com/amirhosseinsan78/document-fraud-detection/issues). The first integrated KTP pilot was merged in [PR #16](https://github.com/amirhosseinsan78/document-fraud-detection/pull/16).
+
+### Architecture and technical guides
+
+```mermaid
+flowchart TD
+    A[Local document intake] --> B[Verified revision and source image]
+    B --> C[File and photo checks]
+    B --> D[OCR and document rules]
+    B --> E[Optional image forensic models]
+    B --> F[Visual geometry]
+    C --> G[Evidence overview]
+    D --> G
+    E --> G
+    F --> G
+    G --> H[Human review and report]
+```
+
+[Document profiles](docs/document-profiles.md) · [Document validation](docs/document-validation.md) · [Admin OCR](docs/admin-ocr.md) · [Image forensics](docs/image-forensics.md) · [Model setup](docs/model-deployment.md) · [Visual validation](docs/visual-validation.md) · [Evidence overview](docs/evidence-overview.md) · [Admin dashboard](docs/admin-dashboard.md) · [Investigation report](docs/investigation-report.md) · [Research dataset lab](docs/dataset-lab.md) · [Risk calibration](docs/risk-calibration.md).
+
+**Remaining work:** manual end-to-end acceptance, clean Windows packaging and dependency audit, authorized independent KTP evaluation, validated visual references and further document profiles. The models' raw outputs and local consistency checks are not proof of legal issuance or identity.
 
 [نقطهٔ عطف اول — طراحی پایلوت تشخیص جعل مدارک](https://github.com/amirhosseinsan78/document-fraud-detection/milestone/2) چهار خروجی دارد: انتخاب پروفایل هویتی، تعریف پایلوت اثبات نشانی، طراحی ارزیابی عکس و برنامهٔ پیاده‌سازی.
 
@@ -18,7 +54,7 @@ Repository: [amirhosseinsan78/document-fraud-detection](https://github.com/amirh
 
 Assist a human examiner in reviewing visible anomalies in lawfully obtained document images and standalone photographs. Document-specific checks depend on the issuing country or authority, document type and version. Photo review covers evidence of image alteration. Image observations cannot establish document authenticity or identity. Unsupported document versions and poor images must produce an inconclusive result.
 
-MVP v0.1 will support a deliberately selected, documented subset of document versions; the pilot planning milestone records which profiles have sufficient references and evaluation samples. See [architecture](docs/architecture.md), [limitations](docs/authenticity-limitations.md), [backlog](docs/backlog.md) and [dependency notices](THIRD_PARTY_NOTICES.md).
+MVP v0.1 currently supports one pilot rule profile; the pilot planning milestone records which profiles have sufficient references and evaluation samples. See [architecture](docs/architecture.md), [limitations](docs/authenticity-limitations.md), [backlog](docs/backlog.md) and [dependency notices](THIRD_PARTY_NOTICES.md).
 
 ## Install and run on Windows
 
@@ -27,7 +63,6 @@ Install 64-bit Python 3.12 or newer with pip and the Python launcher. In PowerSh
 ```powershell
 git clone https://github.com/amirhosseinsan78/document-fraud-detection.git
 cd document-fraud-detection
-git switch codex/indonesia-ktp-ocr
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -c requirements/windows-py312.constraints.txt -e ".[dev]"
 .\.venv\Scripts\python.exe -m euroid_forensics
@@ -68,7 +103,7 @@ resubmit**. Reopen a returned case later from the first step using its case ID.
 A corrected submission keeps its case ID and creates a new revision. Fields
 that OCR cannot reliably read are marked for manual review.
 
-In **Admin queue**, select a row to review the original image alongside the
+In **Admin queue**, filter the latest 100 cases by status or case ID and select a row to review the original image alongside the
 submitted fields, OCR values and comparison results. Choose **Run OCR** to
 compare the saved photo on a previous submission and save a separate admin OCR
 result for that revision. The case status and any prior decision stay the same.
@@ -105,7 +140,7 @@ returns for readable OCR mismatches can already be corrected and resubmitted.
 4. Review findings, measurement values and limitations. Blue marks ROI; dashed green marks a possible rectangular boundary, not a confirmed card. Confidence describes uncalibrated observations, never an authenticity probability. Changing an image or ROI invalidates the current report and disables saving until reanalysis.
 5. Choose **Save result** (`Ctrl+S`) to persist a snapshot, then **Saved results** to reopen it. Repeated saves of the same analysis do not create duplicates. Images are not stored in SQLite. Review history contains measurements, selected regions, filename, original hash, timestamps, processing version, stage status and limitations.
 
-Results are stored in Qt's per-user `AppLocalDataLocation` under `reports.sqlite3` (shown after saving), outside the checkout. Use `--db C:\path\reports.sqlite3` to override it. The database is not encrypted. Automatic deletion, retention management and export are not implemented. Use synthetic data in this phase.
+Results are stored in Qt's per-user `AppLocalDataLocation` under `reports.sqlite3` (shown after saving), outside the checkout. Use `--db C:\path\reports.sqlite3` to override it. The database is not encrypted. Automatic deletion and retention management are not implemented. KTP investigation summaries can be explicitly exported as local text files. Use synthetic data in this phase.
 
 ## Tests
 
@@ -128,14 +163,14 @@ src/euroid_forensics/
   ui/                   # PySide6 shell, image viewer, report renderer, palettes
   image_processing/     # bounded decoding and OpenCV quality heuristics
   ocr/                  # optional offline KTP-el OCR and comparison
-  document_validation/  # MRZ contract and empty template registry
-  fraud_detection/      # detector contract, no active model
+  document_validation/  # KTP rule profiles, consistency and geometry; empty visual templates
+  fraud_detection/      # optional forensic adapters, provenance and research calibration
   storage/              # versioned SQLite report snapshots
-  domain/               # regions, findings and report contracts
+  domain/               # regions, findings, evidence and report contracts
   services.py           # cancellable local analysis orchestration
   synthetic.py          # geometric non-identity demo generator
 resources/              # non-sensitive application assets
-tests/                  # planned unit/integration/system tests
+tests/                  # automated unit, integration and Qt UI tests
 docs/                   # architecture, scope and task definitions
 packaging/              # future Windows build configuration
 ```

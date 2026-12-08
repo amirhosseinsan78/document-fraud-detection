@@ -1,6 +1,8 @@
 # Visual validation V1
 
-In the KTP-el admin review, open Visual validation and run visual geometry checks. The worker reuses the existing acquisition-quality boundary detector on the verified, full decoded photo. It does not require GPU or external services. The outline is only a possible card-like object, not a verified card boundary. Select Inspect outline on original photo to see the dashed overlay in Document Preview. No pixels or source bytes are modified.
+In the KTP-el admin review, open Visual validation and select Run visual geometry checks. The app analyzes the saved, verified photo locally. It looks for strong edges that form a card-shaped four-sided outline across the image. The Visual validation tab shows a dashed line when it finds an outline candidate. Select Show outline to toggle the line or Open in Document Preview to inspect the same outline in the main viewer. The original photo is preserved.
+
+If the panel shows No candidate, the check completed and could not locate a suitable outline. Check that all four corners are visible against a contrasting background. While another case check is running, the geometry button displays that state and becomes available again when the other check finishes. If the saved photo could not be verified, see File checks for details.
 
 The versioned report contains image dimensions, source SHA-256, timestamp and candidate coordinates only. It is saved using the existing revision-bound forensic storage. On reopening, the source, version, dimensions and convex in-frame polygon are checked before drawing. An absent or invalid outline does not mean fraud. The Evidence Overview links to this tab; no risk score, approval or rejection is derived.
 

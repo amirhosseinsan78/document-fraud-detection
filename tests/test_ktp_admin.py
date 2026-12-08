@@ -2,6 +2,7 @@ import hashlib
 import io
 import sqlite3
 from contextlib import closing
+from threading import Event
 
 import pytest
 from PIL import Image
@@ -122,7 +123,8 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.model_table.rowCount() == 2)
     assert dialog.model_table.item(0, 1).text() == "Not configured"
     assert tab_mark(dialog, dialog.model_tab) == "Informational or not checked"
-    assert "0 of 2 models executed" in dialog.model_note.text()
+    assert "0 of 2 models returned valid scores" in dialog.model_note.text()
+    assert not dialog.calibration_button.isEnabled()
     assert dialog.forensics_table.item(0, 1).text() == "Consistent"
     saved = repo.load_review("legacy-case").forensics
     assert saved["file"]["checks"][0][1] == "Consistent"
@@ -585,7 +587,8 @@ def test_evidence_overview_refreshes_and_reopens(qtbot, saved_case):
 
 
 @pytest.mark.parametrize(
-    "level, expected", [("Inconclusive", "Needs review"), ("High", "Risk or discrepancy")]
+    "level, expected",
+    [("Inconclusive", "Completed; limited conclusion"), ("High", "Risk or discrepancy")],
 )
 def test_ai_mark_follows_calibrated_result_rather_than_raw_score(
     qtbot, saved_case, monkeypatch, level, expected
@@ -629,8 +632,44 @@ def test_ai_mark_follows_calibrated_result_rather_than_raw_score(
     for panel in (dialog, reopened):
         assert tab_mark(panel, panel.model_tab) == expected
         assert tab_mark(panel, panel.evidence_tab) == expected
-        assert row_mark(panel.model_table, "DiffNet") == "Needs review"
+        assert row_mark(panel.model_table, "DiffNet") == "Completed; limited conclusion"
+        assert row_mark(panel.model_table, "TruFor") == "Completed; limited conclusion"
     assert repo.load_review("legacy-case").status == "Pending review"
+
+
+def test_preview_active_calibration_on_saved_scores(qtbot, saved_case, monkeypatch):
+    repo, _, _ = saved_case
+    case = repo.load_review("legacy-case")
+    results = [
+        {
+            "model": name,
+            "status": "Experimental result",
+            "detail": "Synthetic result",
+            "score": 0.42,
+            "source_sha256": case.image_sha256,
+            "checkpoint_sha256": "a" * 64,
+        }
+        for name in ("DiffNet", "TruFor")
+    ]
+    repo.save_forensics(case, "models", {"results": results})
+    saved = repo.load_review("legacy-case").forensics
+
+    def assess(saved_scores, source):
+        assert saved_scores == results and source == case.image_sha256
+        return {"level": "Low", "reason": "Synthetic calibration", "score": 0.1}
+
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    assert tab_mark(dialog, dialog.model_tab) == "Completed; limited conclusion"
+    assert dialog.calibration_button.isEnabled()
+    monkeypatch.setattr("euroid_forensics.ui.ktp_admin.assess_local_risk", assess)
+    dialog.calibration_button.click()
+
+    assert tab_mark(dialog, dialog.model_tab) == "Local check passed"
+    assert "current profile on saved scores" in dialog.forensics_view.risk_heading.text()
+    assert "Risk: Low" in dialog.forensics_view.risk_note.text()
+    assert repo.load_review("legacy-case").forensics == saved
 
 
 def test_visual_geometry_saved_and_reopened(qtbot, saved_case):
@@ -655,11 +694,32 @@ def test_visual_geometry_saved_and_reopened(qtbot, saved_case):
     dialog = opened()
     dialog.tabs.setCurrentWidget(dialog.visual_tab)
     assert not dialog.visual_preview.isEnabled()
+    assert dialog.visual_image.asset.sha256 == digest
+    assert dialog.visual_image.isVisible()
+    assert dialog.visual_image._boundary is None
     dialog.visual_button.click()
+    assert "Running geometry checks" in dialog.visual_activity.text()
+    assert dialog.visual_busy.isVisible()
+    assert not dialog.visual_button.isEnabled()
+    assert dialog.visual_button.text() == "Checking geometry…"
     qtbot.waitUntil(lambda: dialog.worker is None)
     assert "Candidate only" in dialog.visual_note.text()
     assert tab_mark(dialog, dialog.visual_tab) == "Needs review"
     assert dialog.visual_preview.isEnabled()
+    assert "completed and saved" in dialog.visual_activity.text()
+    assert not dialog.visual_busy.isVisible()
+    assert dialog.visual_button.text() == "Run visual geometry checks"
+    assert dialog.tabs.currentWidget() is dialog.visual_tab
+    assert dialog.visual_image._boundary is not None
+    assert dialog.card._boundary is None
+    dialog.visual_overlay.setChecked(False)
+    assert dialog.visual_image._boundary is None
+    dialog.visual_overlay.setChecked(True)
+    assert dialog.visual_image._boundary is not None
+    dialog.visual_button.click()
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    assert "completed and saved" in dialog.visual_activity.text()
+    assert dialog.visual_image._boundary is not None
     dialog.visual_preview.click()
     assert dialog.tabs.currentIndex() == 0
     assert dialog.card._boundary is not None
@@ -672,6 +732,8 @@ def test_visual_geometry_saved_and_reopened(qtbot, saved_case):
     assert "Candidate only" in reopened.visual_note.text()
     assert tab_mark(reopened, reopened.visual_tab) == "Needs review"
     assert reopened.visual_preview.isEnabled()
+    assert "Saved result loaded" in reopened.visual_activity.text()
+    assert reopened.visual_image._boundary is not None
     [row] = reopened.evidence_table.findItems("Visual validation", Qt.MatchFlag.MatchExactly)[:1]
     assert reopened.evidence_table.item(row.row(), 2).text() == "Candidate only"
     reopened._open_evidence_source(row.row())
@@ -821,3 +883,154 @@ def test_investigation_report_updates_after_manual_decision(qtbot, saved_case, m
     assert len(shown) == 1
     assert "Workflow status: Rejected" in shown[0]
     assert repo.load_review("legacy-case").status == REJECTED
+
+
+def test_visual_failed_rerun_retains_previous_outline(qtbot, saved_case, monkeypatch):
+    from euroid_forensics.document_validation.visual import VISUAL_VERSION
+
+    repo, _, _ = saved_case
+    case = repo.load_review("legacy-case")
+    report = {
+        "version": VISUAL_VERSION,
+        "source_sha256": case.image_sha256,
+        "width": 180,
+        "height": 100,
+        "timestamp": "2026-12-08T00:00:00+00:00",
+        "boundary": [[20, 20], [150, 20], [150, 90], [20, 90]],
+    }
+    repo.save_forensics(case, "visual", report)
+    dialog = CaseReviewDialog(repo, case.case_id)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    dialog.tabs.setCurrentWidget(dialog.visual_tab)
+    assert dialog.visual_image._boundary is not None
+
+    def fail(asset):
+        raise ValueError("Synthetic failure")
+
+    monkeypatch.setattr("euroid_forensics.ui.ktp_admin.inspect_geometry", fail)
+    dialog.visual_button.click()
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    assert "Geometry check failed" in dialog.visual_activity.text()
+    assert "Previous saved result retained" in dialog.visual_activity.text()
+    assert not dialog.visual_busy.isVisible()
+    assert dialog.visual_image._boundary is not None
+    assert dialog.visual_button.isEnabled()
+    assert repo.load_review(case.case_id).forensics["visual"] == report
+
+
+def test_visual_workspace_empty_result_and_resize(qtbot, saved_case):
+    repo, _, _ = saved_case
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    dialog.tabs.setCurrentWidget(dialog.visual_tab)
+
+    dialog.visual_button.click()
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    assert "No candidate" in dialog.visual_note.text()
+    assert "all four corners" in dialog.visual_note.text()
+    assert "No candidate" in dialog.message.text()
+    assert "completed and saved" in dialog.visual_activity.text()
+    assert dialog.visual_image.asset is not None
+    assert dialog.visual_image._boundary is None
+    assert not dialog.visual_overlay.isEnabled()
+    assert not dialog.visual_preview.isEnabled()
+    for width, height in ((1535, 840), (980, 680), (500, 380)):
+        dialog.resize(width, height)
+        qtbot.wait(30)
+        assert dialog.visual_image.isVisible()
+        assert dialog.visual_image.height() >= 150
+        assert dialog.visual_tab.horizontalScrollBar().maximum() == 0
+        dialog.visual_tab.ensureWidgetVisible(dialog.visual_button)
+        assert dialog.visual_button.isEnabled()
+        if width == 1535:
+            assert dialog.visual_image.height() >= 400
+
+
+def test_visual_button_explains_when_another_check_is_running(qtbot, saved_case, monkeypatch):
+    repo, _, _ = saved_case
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    resume = Event()
+    inspect_file = dialog._inspect_file
+
+    def delayed_check(*args):
+        if not resume.wait(5):
+            raise ValueError("Test file check did not resume.")
+        return inspect_file(*args)
+
+    monkeypatch.setattr(dialog, "_inspect_file", delayed_check)
+    dialog.tabs.setCurrentWidget(dialog.file_tab)
+    dialog.forensics_button.click()
+    try:
+        dialog.tabs.setCurrentWidget(dialog.visual_tab)
+        assert dialog.visual_button.isVisible()
+        assert not dialog.visual_button.isEnabled()
+        assert dialog.visual_button.text() == "Another check is running"
+    finally:
+        resume.set()
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    assert dialog.visual_button.isEnabled()
+    assert dialog.visual_button.text() == "Run visual geometry checks"
+
+
+@pytest.mark.parametrize("c2pa", ["Not run", "Not verified"])
+def test_completed_file_checks_with_limited_provenance(qtbot, saved_case, c2pa):
+    from euroid_forensics.fraud_detection.provenance import FILE_CHECK_VERSION
+
+    repo, _, _ = saved_case
+    case = repo.load_review("legacy-case")
+    repo.save_forensics(
+        case,
+        "file",
+        {
+            "version": FILE_CHECK_VERSION - 1 if c2pa == "Not run" else FILE_CHECK_VERSION,
+            "checks": [
+                ["Stored file integrity", "Consistent", "hash"],
+                ["File structure", "Readable", "decoded"],
+                ["Sharpness", "Within pilot range", "pilot"],
+                ["Lighting", "Within pilot range", "pilot"],
+                ["Contrast", "Within pilot range", "pilot"],
+                ["Signed provenance (C2PA)", c2pa, "unavailable"],
+            ],
+        },
+    )
+    dialog = CaseReviewDialog(repo, case.case_id)
+    qtbot.addWidget(dialog)
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    assert tab_mark(dialog, dialog.file_tab) == "Completed; limited conclusion"
+    assert "Completed / limited: 1" in dialog.review_summary.text()
+    assert "No file alerts" in dialog.file_summary.text()
+    assert repo.load_review(case.case_id).status == "Pending review"
+
+
+def test_partial_model_execution_remains_review(qtbot, saved_case):
+    repo, _, _ = saved_case
+    case = repo.load_review("legacy-case")
+    repo.save_forensics(
+        case,
+        "models",
+        {
+            "results": [
+                {
+                    "model": "DiffNet",
+                    "status": "Experimental result",
+                    "detail": "Synthetic",
+                    "source_sha256": case.image_sha256,
+                    "score": 0.4,
+                },
+                {"model": "TruFor", "status": "Not configured", "detail": "Missing runtime"},
+            ]
+        },
+    )
+    dialog = CaseReviewDialog(repo, case.case_id)
+    qtbot.addWidget(dialog)
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    assert tab_mark(dialog, dialog.model_tab) == "Needs review"
+    assert row_mark(dialog.model_table, "DiffNet") == "Completed; limited conclusion"
+    assert row_mark(dialog.model_table, "TruFor") == "Informational or not checked"

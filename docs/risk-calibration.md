@@ -16,7 +16,7 @@ Choose explicit numerical error targets (fractions) with a qualified reviewer be
 
 No real evaluation data or policy targets are bundled. Synthetic tests verify mechanics only. A reviewer must examine the dataset, error rates, subgroup performance, deployment conditions and candidate profile before explicitly copying the candidate into the local administrator-controlled configuration at %LOCALAPPDATA%/EuroID Forensics/risk-profile.json (not in Git). Do not deploy a synthetic test profile. If the checkpoint or scope changes, invalidate and re-evaluate the profile; the runtime checks checkpoint hashes, but cannot detect every change in upstream code, preprocessing or population. Never rely on the result as the sole decision criterion.
 
-The latest assessment is stored with its source-bound model summary and profile digest. Previous reports are not silently reclassified; rerun after a reviewed profile is activated. Old reports without assessment remain Inconclusive. Existing manual decisions are not changed. No sample images or operational risk profile are uploaded.
+The model table marks each unique source-matched score as `Scored`. The calibration panel shows a separate review priority. `Check saved scores` previews the active profile against both scores without rerunning the models. The archive retains the assessment from the saved model run. A new model run records its assessment with the source-bound model summary and profile digest. No sample images or operational risk profile are uploaded.
 
 
 ## Public pilot findings and next validation gate
