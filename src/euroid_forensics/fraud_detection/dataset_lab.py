@@ -39,9 +39,20 @@ def read_manifest(root, manifest):
         raise ValueError("Manifest too large.")
     with manifest.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
-        if not set(MANIFEST_FIELDS) <= set(reader.fieldnames or []):
+        columns = reader.fieldnames or []
+        if not set(MANIFEST_FIELDS) <= set(columns):
             raise ValueError("Manifest must contain path, group, label columns.")
-        rows = list(reader)
+        if len(columns) != len(set(columns)):
+            raise ValueError("Manifest column names must be unique.")
+        rows = []
+        for row in reader:
+            if None in row or any(row[column] is None for column in columns):
+                raise ValueError(
+                    f"Manifest row ending at line {reader.line_num} must match the header columns."
+                )
+            rows.append(row)
+            if len(rows) > MAX_SAMPLES:
+                raise ValueError("Use 2 to 200 independently labelled samples per pilot.")
     if not 2 <= len(rows) <= MAX_SAMPLES:
         raise ValueError("Use 2 to 200 independently labelled samples per pilot.")
     records, groups, paths = [], set(), set()
