@@ -201,7 +201,18 @@ def _trufor(python, root, weights, source, out, shape, *, control=None):
         "TEST.MODEL_FILE",
         str(weights),
     ]
-    _invoke(command, script.parent, **({"control": control} if control else {}))
+    run = _invoke(command, script.parent, **({"control": control} if control else {}))
+    if not target.is_file():
+        # Upstream may catch inference exceptions and exit zero without producing an archive.
+        # Keep only fixed diagnostic categories; logs can contain local paths.
+        log = "\n".join(getattr(run, field, "") or "" for field in ("stdout", "stderr"))
+        if re.search(r"out of memory|OutOfMemoryError|CUDNN_STATUS_ALLOC_FAILED", log, re.I):
+            raise ValueError(
+                "TruFor inference did not produce output: GPU memory allocation failed."
+            )
+        if re.search(r"Traceback \(most recent call last\)", log):
+            raise ValueError("TruFor inference did not produce output: upstream exception.")
+        raise ValueError("TruFor inference did not produce the expected output archive.")
     if target.stat().st_size > 250_000_000:
         raise ValueError("Model output exceeds size limit.")
     with np.load(target, allow_pickle=False) as result:

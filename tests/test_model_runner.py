@@ -174,3 +174,29 @@ def test_control_file_does_not_hide_unrelated_permission_error(tmp_path, monkeyp
     monkeypatch.setattr(models.os, "replace", fail)
     with pytest.raises(PermissionError):
         models._replace_control_file(tmp_path / "a", tmp_path / "b")
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "expected"),
+    [
+        ("", "CUDA out of memory. Private local path", "GPU memory allocation failed"),
+        ("Traceback (most recent call last)", "", "upstream exception"),
+        ("", "", "expected output archive"),
+    ],
+)
+def test_trufor_exit_zero_without_output_reports_fixed_reason(
+    monkeypatch, tmp_path, stdout, stderr, expected
+):
+    data = _photo()
+    monkeypatch.setattr(models, "MODELS", ("TruFor",))
+    monkeypatch.setattr(
+        models, "_config", lambda _: (Path("python"), tmp_path, Path("weights"), "a" * 64)
+    )
+    monkeypatch.setattr(
+        models, "_invoke", lambda *a, **kw: SimpleNamespace(stdout=stdout, stderr=stderr)
+    )
+    (result,) = models.run_models(data, hashlib.sha256(data).hexdigest())
+    assert result["status"] == "Not completed"
+    assert expected in result["detail"]
+    assert "Private local path" not in result["detail"]
+    assert "score" not in result
