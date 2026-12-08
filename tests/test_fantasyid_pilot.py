@@ -55,3 +55,24 @@ def test_overlap_is_rejected(tmp_path):
     file.write_text(rows)
     with pytest.raises(ValueError, match="overlap"):
         build_pilots(root, tmp_path / "output", per_class=2)
+
+
+def test_truncated_jpegs_do_not_fill_pilot_slots(tmp_path):
+    root = tmp_path / "dataset"
+    root.mkdir()
+    make_dataset(root)
+    kept = "train/bonafide/camera/card-3.jpg"
+    for path in (root / "train" / "bonafide").rglob("*.jpg"):
+        if path != root / kept:
+            path.write_bytes(path.read_bytes()[:-16])
+            with Image.open(path) as truncated:
+                assert truncated.format == "JPEG"
+                with pytest.raises(OSError):
+                    truncated.load()
+
+    output = tmp_path / "output"
+    build_pilots(root, output, per_class=1, seed=0)
+    with (output / "train-manifest.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["label"] for row in rows] == ["0", "1"]
+    assert rows[0]["path"] == kept
