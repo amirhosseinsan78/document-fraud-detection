@@ -1,7 +1,5 @@
 """Descriptive model-response scale, not a calibrated fraud probability."""
 
-import math
-
 from euroid_forensics.fraud_detection.model_runner import MODELS
 
 
@@ -23,7 +21,6 @@ def summarize_scores(results, source_sha256):
             and result.get("status") == "Experimental result"
             and isinstance(score, (float, int))
             and not isinstance(score, bool)
-            and math.isfinite(score)
             and 0 <= score <= 1
         ):
             scores[model] = float(score) * 100
