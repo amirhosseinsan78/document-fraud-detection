@@ -31,6 +31,14 @@ def apply_theme(app: QApplication, dark: bool) -> None:
     app.setStyleSheet(f"""
         QWidget {{ font-family: 'Segoe UI'; font-size: 10pt; }}
         QMainWindow, QDialog {{ background: {bg}; }}
+        QLabel#homeBrand {{ font-size: 32pt; font-weight: 700; }}
+        QLabel#homeSection {{ font-size: 15pt; font-weight: 600; }}
+        QListWidget#homeChoices {{ background: transparent; padding: 0; outline: none; }}
+        QListWidget#homeChoices::item {{ padding: 15px; border: 1px solid {border};
+            border-radius: 7px; margin: 3px; color: {text}; }}
+        QListWidget#homeChoices::item:selected {{ background: #176c9c; color: white;
+            border: 2px solid #4c9ee7; }}
+        QListWidget#homeChoices::item:hover {{ border-color: #4c9ee7; }}
         QLabel#title {{ font-size: 22pt; font-weight: 700; }}
         QLabel#eyebrow {{ color: {muted}; font-size: 9pt; font-weight: 600; }}
         QLabel#badge {{ color: #ffffff; background: #176c9c; border-radius: 9px;

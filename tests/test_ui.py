@@ -13,6 +13,7 @@ from euroid_forensics.ui.main_window import MainWindow
 def window(qtbot, tmp_path):
     window = MainWindow(tmp_path / "results.sqlite3")
     qtbot.addWidget(window)
+    window.show_review()
     window.show()
     return window
 

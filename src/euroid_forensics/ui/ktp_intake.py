@@ -99,7 +99,7 @@ class KtpIntakeDialog(QDialog):
         "Receipt",
     )
 
-    def __init__(self, repository: CaseRepository, parent=None):
+    def __init__(self, repository: CaseRepository, parent=None, *, selected_profile=None):
         super().__init__(parent)
         self.repository = repository
         self.case_id = uuid4().hex
@@ -148,6 +148,12 @@ class KtpIntakeDialog(QDialog):
         self.tabs.addTab(self._queue_page(), "Admin queue")
         self.tabs.currentChanged.connect(self._tab_changed)
         self._show_step(0)
+        if selected_profile is not None:
+            if selected_profile != (KTP_PROFILE.scope, KTP_PROFILE.revision):
+                raise ValueError("Unsupported intake profile.")
+            self.country.setCurrentIndex(1)
+            self.document.setCurrentIndex(1)
+            self._show_step(1)
 
     def _document_page(self):
         page = QWidget()

@@ -94,9 +94,7 @@ unavailable or times out, the case goes to manual review.
 
 ## Indonesia KTP-el intake
 
-Choose **KTP-el intake…** in the desktop workspace. Select **Indonesia** and
-**KTP-el WNI**, enter the printed fields, and choose one JPG or PNG from the side
-showing the portrait and NIK. Confirm the side after previewing it. Review the
+The default home screen lists the supported issuing countries and their implemented document profiles. Choose **Indonesia** and **KTP-el WNI**, then **Continue** to open the card-photo step directly. Choose one JPG or PNG from the side showing the portrait and NIK; OCR and field review follow. The **Tools & settings** menu retains the admin queue, returned cases, preliminary image review, saved results and Dataset Lab. Confirm the side after previewing it. Review the
 form and photo before selecting **Submit case**. The receipt shows the case ID.
 For a clearly read mismatch, the receipt lists the field and offers **Edit and
 resubmit**. Reopen a returned case later from the first step using its case ID.

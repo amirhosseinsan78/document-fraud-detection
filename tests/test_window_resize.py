@@ -31,7 +31,8 @@ def assert_resize(qtbot, window, area, control):
 
 def test_main_window_can_shrink_and_expand(qtbot, tmp_path):
     window = MainWindow(tmp_path / "results.sqlite3")
-    assert_resize(qtbot, window, window.centralWidget(), window.history_button)
+    window.show_review()
+    assert_resize(qtbot, window, window.review_workspace, window.history_button)
 
 
 def test_intake_and_admin_windows_resize_with_accessible_actions(qtbot, tmp_path):
