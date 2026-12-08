@@ -274,7 +274,9 @@ def _controlled_invoke(command, cwd, env, wsl, control):
         control_file = folder / "control"
         status_file = folder / "status"
         control_file.write_text("run:0", encoding="ascii")
-        (folder / "timeout").write_text(str(timeout), encoding="ascii")
+        (folder / "timeout").write_text(
+            "unlimited" if timeout is None else str(timeout), encoding="ascii"
+        )
         if wsl:
             index = command.index("--exec") + 2
             wrapped = [*command[:index], _wsl_path(supervisor), _wsl_path(folder), *command[index:]]
@@ -366,8 +368,11 @@ def run_models(
     """Run explicitly configured local models on original file bytes.
 
     Maps stay in process memory. Scores are uncalibrated model observations.
+    Explicit active_timeout=None requires supervised execution and preserves cancellation.
     """
-    if type(active_timeout) is not int or not 1 <= active_timeout <= 1800:
+    if active_timeout is not None and (
+        type(active_timeout) is not int or not 1 <= active_timeout <= 1800
+    ):
         raise ValueError("Active timeout must be between 1 and 1800 seconds.")
     if cpu_threads is not None and (
         type(cpu_threads) is not int or not 1 <= cpu_threads <= (os.cpu_count() or 1)

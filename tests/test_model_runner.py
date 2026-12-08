@@ -200,3 +200,26 @@ def test_trufor_exit_zero_without_output_reports_fixed_reason(
     assert expected in result["detail"]
     assert "Private local path" not in result["detail"]
     assert "score" not in result
+
+
+def test_explicit_unlimited_requires_supervision(monkeypatch):
+    from threading import Event
+
+    data = _photo()
+    digest = hashlib.sha256(data).hexdigest()
+    with pytest.raises(ValueError, match="supervised"):
+        models.run_models(data, digest, active_timeout=None)
+    monkeypatch.setattr(models, "_config", lambda _: None)
+    results = models.run_models(data, digest, cancel=Event(), pause=Event(), active_timeout=None)
+    assert all(r["status"] == "Not configured" for r in results)
+
+
+def test_unlimited_supervisor_preserves_manual_cancel(tmp_path, monkeypatch):
+    import sys
+
+    from euroid_forensics.fraud_detection import process_supervisor as supervisor
+
+    monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace())
+    (tmp_path / "timeout").write_text("unlimited")
+    (tmp_path / "control").write_text("cancel:0")
+    assert supervisor.supervise(tmp_path, [sys.executable, "-c", "raise RuntimeError()"]) == 125
