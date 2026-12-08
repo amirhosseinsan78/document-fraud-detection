@@ -3,7 +3,7 @@
 import cv2
 import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from euroid_forensics.domain.models import Region
@@ -76,3 +76,87 @@ class ClassicalMapDialog(QDialog):
         close = QPushButton("Close")
         close.clicked.connect(self.accept)
         layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+
+
+class ClassicalDetailsDialog(QDialog):
+    """Display measured feature correspondences or a directional residual spectrum."""
+
+    def __init__(self, asset, name, details, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(name + " - diagnostic details")
+        self.resize(900, 560)
+        layout = QVBoxLayout(self)
+        note = QLabel()
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.original = ImageView()
+        self.original.set_asset(asset)
+        layout.addWidget(self.original, 1)
+        if "pairs" in details:
+            pairs = details["pairs"]
+            note.setText(
+                f"{len(pairs)} displayed feature correspondences (up to 200). "
+                "Lines connect similar features, not confirmed duplicated or altered regions."
+            )
+            pen = QPen(QColor("#40c9e9"), 1.5)
+            pen.setCosmetic(True)
+            dot = QPen(QColor("#f8c76a"), 2)
+            dot.setCosmetic(True)
+            for x1, y1, x2, y2 in pairs:
+                self.original.scene().addLine(x1, y1, x2, y2, pen).setZValue(2)
+                self.original.scene().addEllipse(x1 - 2, y1 - 2, 4, 4, dot).setZValue(3)
+                self.original.scene().addEllipse(x2 - 2, y2 - 2, 4, 4, dot).setZValue(3)
+        else:
+            x, y, w, h = details["rect"]
+            if min(w, h) >= 32:
+                self.original.set_region(Region(x, y, w, h))
+            note.setText(
+                "Directional residual spectrum for the marked sample. "
+                "Bins are averaged for display; peaks can arise from ordinary print or acquisition."
+            )
+            chart = SpectrumWidget(details["spectra"])
+            layout.addWidget(chart)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+
+
+class SpectrumWidget(QWidget):
+    def __init__(self, spectra):
+        super().__init__()
+        self.spectra = spectra
+        self.setMinimumHeight(180)
+        self.setAccessibleName("Directional residual spectrum, relative amplitude by frequency bin")
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), self.palette().base())
+        painter.setPen(self.palette().text().color())
+        left, top, right, bottom = 45, 30, self.width() - 15, self.height() - 28
+        if right <= left or bottom <= top:
+            return
+        peak = max(1.0, max(max(s["values"]) for s in self.spectra))
+        painter.drawLine(left, top, left, bottom)
+        painter.drawLine(left, bottom, right, bottom)
+        painter.drawText(5, top + 5, f"{peak:.1f}")
+        painter.drawText(22, bottom, "0")
+        painter.drawText(left, bottom + 18, "Low frequency")
+        painter.drawText(max(left, right - 95), bottom + 18, "High frequency")
+        for i, series in enumerate(self.spectra):
+            color = QColor("#35a8d8" if series["axis"] == "Vertical" else "#dba84e")
+            painter.setPen(QPen(color, 2))
+            painter.drawText(left + i * 115, 18, series["axis"])
+            values = series["values"]
+            points = [
+                (
+                    round(left + j * (right - left) / max(1, len(values) - 1)),
+                    round(bottom - v / peak * (bottom - top)),
+                )
+                for j, v in enumerate(values)
+            ]
+            for a, b in zip(points, points[1:]):
+                painter.drawLine(*a, *b)
+            if len(points) == 1:
+                painter.drawPoint(*points[0])
+        painter.end()

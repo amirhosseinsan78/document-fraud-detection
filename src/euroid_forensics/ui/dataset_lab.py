@@ -6,6 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
     QFormLayout,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from euroid_forensics.fraud_detection.dataset_lab import (
     benchmark,
+    benchmark_classical,
     read_manifest,
     require_benchmark_auc,
 )
@@ -53,6 +55,10 @@ class DatasetLab(QDialog):
             button.clicked.connect(callback)
             row.addWidget(button)
             form.addRow(label, row)
+        self.mode = QComboBox()
+        self.mode.addItem("AI model benchmark", "ai")
+        self.mode.addItem("Classical analysis coverage", "classical")
+        form.addRow("Benchmark type", self.mode)
         layout.addLayout(form)
         self.confirm = QCheckBox("I reviewed the dataset license, labels and independent groups.")
         layout.addWidget(self.confirm)
@@ -97,6 +103,7 @@ class DatasetLab(QDialog):
     def update_controls(self):
         busy = self.worker is not None
         self.run_button.setEnabled(not busy and self.confirm.isChecked())
+        self.mode.setEnabled(not busy)
         self.pause_button.setEnabled(busy)
         self.cancel_button.setEnabled(busy)
         for field in (self.root, self.manifest, self.output):
@@ -108,7 +115,9 @@ class DatasetLab(QDialog):
         try:
             if not all(field.text().strip() for field in (self.root, self.manifest, self.output)):
                 raise ValueError("Select dataset, manifest and new output file.")
-            require_benchmark_auc()
+            classical = self.mode.currentData() == "classical"
+            if not classical:
+                require_benchmark_auc()
             records = read_manifest(self.root.text(), self.manifest.text())
             output = Path(self.output.text())
             if output.exists() or output.suffix.lower() != ".csv":
@@ -118,7 +127,11 @@ class DatasetLab(QDialog):
             return
         self.results.clear()
         self.progress.setValue(0)
-        self.worker = Worker(partial(benchmark, records, output), self, reports_control=True)
+        self.worker = Worker(
+            partial(benchmark_classical if classical else benchmark, records, output),
+            self,
+            reports_control=True,
+        )
         self.worker.progress.connect(self.show_progress)
         self.worker.succeeded.connect(self.show_report)
         self.worker.failed.connect(self.status.setText)
@@ -132,6 +145,21 @@ class DatasetLab(QDialog):
             self.status.setText(stage)
 
     def show_report(self, report):
+        if report.get("kind") == "classical_coverage":
+            lines = [f"Classical coverage: {report['attempted']} images"]
+            for name, classes in report["tools"].items():
+                lines.append(name)
+                for label, counts in classes.items():
+                    lines.append(
+                        ("  Unaltered: " if label == 0 else "  Altered: ")
+                        + ", ".join(f"{status}: {count}" for status, count in counts.items())
+                    )
+            lines.append(
+                "Coverage only: no fraud classification, accuracy or calibrated thresholds."
+            )
+            self.results.setPlainText("\n".join(lines))
+            self.status.setText("Classical coverage completed. Results saved locally.")
+            return
         lines = [f"Completed both engines: {report['complete']}/{report['attempted']}"]
         for name, row in report["models"].items():
             auc = "Unavailable" if row["auc"] is None else f"{row['auc']:.4f}"

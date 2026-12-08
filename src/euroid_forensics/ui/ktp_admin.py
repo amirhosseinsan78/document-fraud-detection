@@ -42,6 +42,7 @@ from euroid_forensics.domain.evidence import aggregate_evidence
 from euroid_forensics.domain.investigation import build_investigation_report
 from euroid_forensics.domain.ktp_intake import FIELDS
 from euroid_forensics.fraud_detection.classical import (
+    diagnostic_details,
     diagnostic_grid,
     inspect_classical,
     validated_rows,
@@ -78,7 +79,7 @@ from euroid_forensics.storage.case_repository import (
     CaseRepository,
     CaseReview,
 )
-from euroid_forensics.ui.classical_map import ClassicalMapDialog
+from euroid_forensics.ui.classical_map import ClassicalDetailsDialog, ClassicalMapDialog
 from euroid_forensics.ui.forensics_view import ForensicsView
 from euroid_forensics.ui.image_view import ImageView
 from euroid_forensics.ui.investigation_report import InvestigationReportDialog
@@ -1467,23 +1468,43 @@ class CaseReviewDialog(QDialog):
             asset.height,
         )
 
+    def _current_classical_details(self):
+        asset = self.card.asset
+        if asset is None:
+            return None
+        return diagnostic_details(
+            self._classical_report,
+            asset.sha256,
+            self.classical_table.currentRow(),
+            asset.width,
+            asset.height,
+        )
+
     def _update_classical_map(self, *_):
         self.classical_map_button.setEnabled(
-            self.worker is None and self._current_classical_grid() is not None
+            self.worker is None
+            and (
+                self._current_classical_grid() is not None
+                or self._current_classical_details() is not None
+            )
         )
 
     def _open_classical_map(self, *_):
         if self.worker is not None:
             return
         grid = self._current_classical_grid()
-        if grid is None:
+        details = self._current_classical_details()
+        if grid is None and details is None:
             return
         index = self.classical_table.currentRow()
         result = self._classical_report["results"][index]
-        rect, values = grid
-        dialog = ClassicalMapDialog(
-            self.card.asset, result["tool"], rect, values, result["grid"]["unit"], self
-        )
+        if grid is not None:
+            rect, values = grid
+            dialog = ClassicalMapDialog(
+                self.card.asset, result["tool"], rect, values, result["grid"]["unit"], self
+            )
+        else:
+            dialog = ClassicalDetailsDialog(self.card.asset, result["tool"], details, self)
         try:
             dialog.exec()
         finally:

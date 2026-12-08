@@ -12,7 +12,7 @@ from euroid_forensics.document_validation.visual import validate_boundary
 from euroid_forensics.image_processing.quality import assess_quality
 from euroid_forensics.services import check_cancelled
 
-VERSION = 2
+VERSION = 3
 TOOLS = (
     "JPEG compression",
     "Double JPEG screening",
@@ -169,12 +169,13 @@ def _noise(gray, rect):
     return result
 
 
-def _copy_move(gray):
+def _copy_move(gray, width, height):
     points, descriptors = cv2.SIFT_create(nfeatures=700).detectAndCompute(gray, None)
     if descriptors is None or len(points) < 8:
         return row(TOOLS[4], "Insufficient local features.", "Not available")
     matches = cv2.BFMatcher(cv2.NORM_L2).knnMatch(descriptors, descriptors, k=3)
     vectors = []
+    pairs = []
     for group in matches:
         if len(group) != 3:
             continue
@@ -187,18 +188,30 @@ def _copy_move(gray):
         if dx < 0 or (dx == 0 and dy < 0):
             dx, dy = -dx, -dy
         vectors.append((round(dx / 8), round(dy / 8)))
+        a_pt, b_pt = points[a.queryIdx].pt, points[a.trainIdx].pt
+        pairs.append(
+            [
+                min(width - 1, max(0, round(a_pt[0] * width / gray.shape[1]))),
+                min(height - 1, max(0, round(a_pt[1] * height / gray.shape[0]))),
+                min(width - 1, max(0, round(b_pt[0] * width / gray.shape[1]))),
+                min(height - 1, max(0, round(b_pt[1] * height / gray.shape[0]))),
+            ]
+        )
     counts = {}
     for vector in vectors:
         counts[vector] = counts.get(vector, 0) + 1
-    return row(
+    result = row(
         TOOLS[4],
         f"{len(points)} features; {len(vectors)} nonlocal matches; largest translation cluster {max(counts.values(), default=0)}.",
     )
+    result["pairs"] = pairs[:200]
+    return result
 
 
-def _resampling(gray):
+def _resampling(gray, rect):
     f = gray.astype(np.float32)
     peaks = []
+    spectra = []
     for axis in (0, 1):
         residual = np.abs(np.diff(f, n=2, axis=axis))
         profile = residual.mean(axis=1 - axis)
@@ -207,13 +220,26 @@ def _resampling(gray):
         power = np.abs(np.fft.rfft((profile - profile.mean()) * np.hanning(len(profile))))[2:]
         if power.size and power.mean() > 1e-8:
             peaks.append(float(power.max() / power.mean()))
-    return row(
+            # Store a bounded averaged spectrum, not an inferred manipulation map.
+            normalized = power / power.mean()
+            blocks = np.array_split(normalized, min(64, len(normalized)))
+            spectra.append(
+                {
+                    "axis": "Vertical" if axis == 0 else "Horizontal",
+                    "values": [round(float(block.mean()), 3) for block in blocks],
+                }
+            )
+    result = row(
         TOOLS[5],
         f"Directional residual spectral peak/mean: {', '.join(f'{p:.2f}' for p in peaks)}."
         if peaks
         else "Insufficient periodic detail.",
         "Descriptive only" if peaks else "Not available",
     )
+    if spectra:
+        result["spectra"] = spectra
+        result["rect"] = list(rect)
+    return result
 
 
 def inspect_classical(data, asset, cancel):
@@ -232,7 +258,7 @@ def inspect_classical(data, asset, cancel):
     rows.append(_ela(asset.bgr, rows[0]["status"] != "Not applicable"))
     for measure, sample in ((_noise, native), (_copy_move, small), (_resampling, native)):
         check_cancelled(cancel)
-        result = measure(sample, rect) if measure is _noise else measure(sample)
+        result = measure(sample, w, h) if measure is _copy_move else measure(sample, rect)
         if sample.shape != gray.shape:
             result["observation"] += (
                 " Bounded native center sample."
@@ -307,6 +333,58 @@ def diagnostic_grid(report, source_sha256, index, width, height):
     ):
         return None
     return rect, np.asarray(values, dtype=np.float32)
+
+
+def diagnostic_details(report, source_sha256, index, width, height):
+    rows = validated_rows(report, source_sha256)
+    if not rows or report.get("width") != width or report.get("height") != height:
+        return None
+    if index == 4:
+        pairs = rows[index].get("pairs")
+        if not isinstance(pairs, list) or len(pairs) > 200:
+            return None
+        if any(
+            not isinstance(p, list)
+            or len(p) != 4
+            or any(type(v) is not int for v in p)
+            or not (
+                0 <= p[0] < width
+                and 0 <= p[2] < width
+                and 0 <= p[1] < height
+                and 0 <= p[3] < height
+            )
+            for p in pairs
+        ):
+            return None
+        return {"pairs": pairs}
+    if index == 5:
+        spectra = rows[index].get("spectra")
+        rect = rows[index].get("rect")
+        if not isinstance(rect, list) or len(rect) != 4 or any(type(v) is not int for v in rect):
+            return None
+        x, y, w, h = rect
+        if min(x, y) < 0 or min(w, h) < 1 or x + w > width or y + h > height:
+            return None
+        if not isinstance(spectra, list) or not 1 <= len(spectra) <= 2:
+            return None
+        axes = set()
+        for series in spectra:
+            if (
+                not isinstance(series, dict)
+                or series.get("axis") not in ("Horizontal", "Vertical")
+                or series["axis"] in axes
+            ):
+                return None
+            axes.add(series["axis"])
+            values = series.get("values")
+            if (
+                not isinstance(values, list)
+                or not 1 <= len(values) <= 64
+                or any(type(v) not in (int, float) or not 0 <= v <= 1000 for v in values)
+            ):
+                return None
+        return {"spectra": spectra, "rect": rect}
+    return None
 
 
 def card_region_quality(asset):

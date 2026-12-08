@@ -9,6 +9,7 @@ from PIL import Image
 
 from euroid_forensics.fraud_detection.classical import (
     TOOLS,
+    diagnostic_details,
     diagnostic_grid,
     inspect_classical,
     validated_rows,
@@ -74,3 +75,56 @@ def test_classical_map_window_renders_synthetic_grid(qtbot):
     assert dialog.original.asset is asset
     assert dialog.original.region.width == 80
     assert dialog.map_label.pixmap().width() == 360
+
+
+def test_details_are_source_bound_and_renderable(qtbot):
+    from euroid_forensics.ui.classical_map import ClassicalDetailsDialog
+
+    rng = np.random.default_rng(19)
+    pixels = rng.integers(0, 256, (256, 320, 3), dtype=np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(pixels).save(buf, format="PNG")
+    data = buf.getvalue()
+    asset = decode_image(data, "abstract.png")
+    report = inspect_classical(data, asset, Event())
+    for index in (4, 5):
+        details = diagnostic_details(report, asset.sha256, index, asset.width, asset.height)
+        assert details is not None
+        assert diagnostic_details(report, "0" * 64, index, asset.width, asset.height) is None
+        dialog = ClassicalDetailsDialog(asset, TOOLS[index], details)
+        qtbot.addWidget(dialog)
+        dialog.show()
+        qtbot.wait(20)
+        assert dialog.original.asset is asset
+        assert not dialog.grab().isNull()
+    invalid = deepcopy(report)
+    invalid["results"][4]["pairs"] = [[-1, 0, 20, 20]]
+    assert diagnostic_details(invalid, asset.sha256, 4, asset.width, asset.height) is None
+    invalid = deepcopy(report)
+    invalid["results"][5]["spectra"][0]["values"] = [float("nan")]
+    assert diagnostic_details(invalid, asset.sha256, 5, asset.width, asset.height) is None
+    assert len(json.dumps(report, allow_nan=False)) < 65536
+
+
+def test_classical_coverage_benchmark(tmp_path):
+    import csv
+
+    from euroid_forensics.fraud_detection.dataset_lab import benchmark_classical
+
+    records = []
+    for label in (0, 1):
+        path = tmp_path / f"abstract-{label}.png"
+        pixels = np.random.default_rng(label).integers(0, 256, (128, 160, 3), dtype=np.uint8)
+        Image.fromarray(pixels).save(path)
+        records.append((path, str(label) * 64, label))
+    out = tmp_path / "coverage.csv"
+    result = benchmark_classical(records, out, Event(), lambda *_: None, Event())
+    assert result["attempted"] == 2
+    assert result["tools"][TOOLS[0]][0] == {"Not applicable": 1}
+    assert result["tools"][TOOLS[2]][1] == {"Descriptive only": 1}
+    with out.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 12
+    assert "score" not in rows[0]
+    with pytest.raises(FileExistsError):
+        benchmark_classical(records, out, Event(), lambda *_: None, Event())

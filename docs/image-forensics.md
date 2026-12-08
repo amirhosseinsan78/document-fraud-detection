@@ -139,3 +139,16 @@ test, not evidence of prior JPEG encoding. The two JPEG-specific checks remain
 not applicable to PNG. Not-applicable checks are excluded from coverage counts.
 Older classical reports must be rerun to obtain v2 maps.
 Copy-move and resampling visualization and independent dataset validation remain pending.
+
+
+### Classical diagnostics v3
+
+Copy-move now preserves up to 200 feature correspondence pairs and displays them on
+the original photo. They are observations, not verified copied regions. Resampling
+now displays bounded directional residual spectra and the measured area, not a
+localization or manipulation probability. Re-run older reports for the new details.
+
+Dataset Lab includes a separate **Classical analysis coverage** mode. Its CSV records
+source/group digests, the supplied label, engine version, analysis name and availability
+status. It does not export operational fraud scores, calculate accuracy, or install
+thresholds. Tests use abstract synthetic images; real document accuracy remains unknown.
