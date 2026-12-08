@@ -115,6 +115,12 @@ class CaseReviewDialog(QDialog):
         self.case = None
         self.file_case = None
         self.worker = None
+        self._batch_active = False
+        self._batch_stop = False
+        self._batch_index = 0
+        self._batch_current = None
+        self._batch_errors = []
+        self._batch_skipped = []
         self.comparison = {}
         self.admin_result = None
         self._evidence_ready = False
@@ -367,12 +373,43 @@ class CaseReviewDialog(QDialog):
         self.review_next.setAutoDefault(False)
         self.review_next.setEnabled(False)
         self.review_next.clicked.connect(self._inspect_flagged_section)
-        overview_layout.addWidget(self.review_next)
         self.report_button = QPushButton("Investigation report")
         self.report_button.setAutoDefault(False)
         self.report_button.setEnabled(False)
         self.report_button.clicked.connect(self._open_investigation)
-        overview_layout.addWidget(self.report_button)
+        self.run_all_button = QPushButton("Run all checks")
+        self.run_all_button.setObjectName("primary")
+        self.run_all_button.setAutoDefault(False)
+        self.run_all_button.setToolTip(
+            "Run full-photo OCR, document consistency, file checks, AI models and geometry in order."
+        )
+        self.run_all_button.clicked.connect(self._run_all_checks)
+        self.stop_all_button = QPushButton("Stop after current")
+        self.stop_all_button.setAutoDefault(False)
+        self.stop_all_button.clicked.connect(self._stop_all_checks)
+        self.stop_all_button.hide()
+        batch_group = QWidget()
+        batch_actions = QHBoxLayout(batch_group)
+        batch_actions.setContentsMargins(0, 0, 0, 0)
+        batch_actions.addWidget(self.run_all_button)
+        batch_actions.addWidget(self.stop_all_button)
+        batch_actions.addStretch()
+        report_group = QWidget()
+        report_actions = QHBoxLayout(report_group)
+        report_actions.setContentsMargins(0, 0, 0, 0)
+        report_actions.addWidget(self.review_next)
+        report_actions.addWidget(self.report_button)
+        overview_layout.addWidget(AdaptiveToolbar(batch_group, report_group))
+        self.batch_status = QLabel()
+        self.batch_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.batch_status.setWordWrap(True)
+        self.batch_status.hide()
+        overview_layout.addWidget(self.batch_status)
+        self.batch_progress = QProgressBar()
+        self.batch_progress.setRange(0, 4)
+        self.batch_progress.setFormat("%v / %m stages")
+        self.batch_progress.hide()
+        overview_layout.addWidget(self.batch_progress)
         self.evidence_table = QTableWidget(0, 5)
         self.evidence_table.setAccessibleName("Case evidence overview")
         self.evidence_table.setHorizontalHeaderLabels(
@@ -1019,6 +1056,90 @@ class CaseReviewDialog(QDialog):
         layout.addWidget(close)
         dialog.exec()
 
+    def _batch_steps(self):
+        # Preview integrity is checked at load and again by File checks.
+        # OCR recomputes document consistency using the newly saved comparison.
+        return (
+            ("OCR and document consistency", self.ocr_tab, self._batch_ocr),
+            ("File and photo checks", self.file_tab, self._check_file),
+            ("AI model checks", self.model_tab, self._check_models),
+            ("Visual geometry", self.visual_tab, self._check_visual),
+        )
+
+    def _run_all_checks(self):
+        if self.worker is not None or self._batch_active or not self._evidence_ready:
+            return
+        self._batch_active = True
+        self._batch_stop = False
+        self._batch_index = 0
+        self._batch_errors = []
+        self._batch_skipped = []
+        self.batch_progress.setValue(0)
+        self.batch_progress.show()
+        self.batch_status.show()
+        self.stop_all_button.setEnabled(True)
+        self.stop_all_button.show()
+        self.tabs.setCurrentWidget(self.evidence_tab)
+        self._advance_batch()
+
+    def _batch_ocr(self):
+        if self.case is not None:
+            self._run(partial(self._run_ocr, self.case, None), self._ocr_saved, ocr=True)
+
+    def _advance_batch(self):
+        steps = self._batch_steps()
+        while self._batch_index < len(steps) and not self._batch_stop:
+            name, tab, start = steps[self._batch_index]
+            self._batch_current = (name, tab)
+            self.batch_status.setText(f"Stage {self._batch_index + 1} of {len(steps)}: {name}")
+            start()
+            if self.worker is not None:
+                return
+            self._batch_skipped.append(name)
+            self._batch_index += 1
+            self.batch_progress.setValue(self._batch_index)
+        self._finish_batch()
+
+    def _batch_failed(self, message):
+        name, tab = self._batch_current
+        self._batch_errors.append(f"{name}: {message}")
+        self._set_tab_mark(tab, ReviewMark.REVIEW, "Latest check failed; prior evidence retained.")
+        if tab is self.ocr_tab:
+            self._set_tab_mark(
+                self.consistency_tab,
+                ReviewMark.REVIEW,
+                "Latest OCR failed; consistency not refreshed.",
+            )
+        self._refresh_evidence()
+
+    def _stop_all_checks(self):
+        if self._batch_active:
+            self._batch_stop = True
+            self.stop_all_button.setEnabled(False)
+            self.batch_status.setText("Stopping after the current check finishes.")
+
+    def _finish_batch(self):
+        self._batch_active = False
+        self._batch_current = None
+        self.stop_all_button.hide()
+        self.tabs.setCurrentWidget(self.evidence_tab)
+        self._refresh_evidence()
+        summary = (
+            f"Stopped after {self._batch_index} of 4 stages."
+            if self._batch_stop
+            else "All available checks attempted."
+        )
+        if self._batch_errors:
+            summary += " Failed: " + "; ".join(self._batch_errors) + "."
+        if self._batch_skipped:
+            summary += " Skipped: " + ", ".join(self._batch_skipped) + " (unavailable input)."
+        if any(r.get("status") == "Not configured" for r in self._evidence_models):
+            summary += " One or more AI models are not configured."
+        summary += " Review the individual results; no decision was recorded."
+        self.batch_status.setText(summary)
+        self.message.clear()
+        self._update_controls()
+
     def _check_models(self):
         if self.case is not None and self.worker is None:
             asset = self.card.asset
@@ -1407,13 +1528,14 @@ class CaseReviewDialog(QDialog):
         self.result_source.setCurrentIndex(self.result_source.findData("admin"))
         self.result_source.blockSignals(False)
         self._show_comparison(result, admin_run=True)
-        self.tabs.setCurrentWidget(self.ocr_tab)
+        if not self._batch_active:
+            self.tabs.setCurrentWidget(self.ocr_tab)
         self.ocr_progress.update_stage(100, "OCR comparison saved.")
         self.message.setText("OCR comparison saved.")
 
     def _save(self):
         status = self.actions.currentData()
-        if status is None or self.worker is not None:
+        if status is None or self.worker is not None or self._batch_active:
             return
         reason = self.reason.text().strip()
         if status != APPROVED and not reason:
@@ -1503,6 +1625,8 @@ class CaseReviewDialog(QDialog):
         self.worker.failed.connect(self.message.setText, Qt.ConnectionType.QueuedConnection)
         if failed is not None:
             self.worker.failed.connect(failed, Qt.ConnectionType.QueuedConnection)
+        if self._batch_active:
+            self.worker.failed.connect(self._batch_failed, Qt.ConnectionType.QueuedConnection)
         self.worker.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         self.worker.start()
 
@@ -1518,9 +1642,22 @@ class CaseReviewDialog(QDialog):
             self.message.setText("AI analysis cancelled. Previous saved results retained.")
         if self.message.text() == "Working…":
             self.message.clear()
+        if self._batch_active:
+            if cancelled:
+                self._batch_stop = True
+                name, _ = self._batch_current
+                self._batch_errors.append(f"{name}: cancelled; previous evidence retained")
+            self._batch_index += 1
+            self.batch_progress.setValue(self._batch_index)
+            self._advance_batch()
+            return
         self._update_controls()
 
     def _update_controls(self):
+        self.run_all_button.setEnabled(
+            self.worker is None and not self._batch_active and self._evidence_ready
+        )
+        self.result_source.setEnabled(not self._batch_active)
         self.ocr_button.setEnabled(self.worker is None and self.case is not None)
         self.preview_ocr.setEnabled(self.worker is None and self.case is not None)
         self.forensics_button.setEnabled(self.worker is None and self.file_case is not None)
@@ -1548,5 +1685,5 @@ class CaseReviewDialog(QDialog):
         self.save.setEnabled(active and self.actions.currentData() is not None)
 
     def done(self, result):
-        if self.worker is None:
+        if self.worker is None and not self._batch_active:
             super().done(result)

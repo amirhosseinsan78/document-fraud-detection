@@ -1034,3 +1034,73 @@ def test_partial_model_execution_remains_review(qtbot, saved_case):
     assert tab_mark(dialog, dialog.model_tab) == "Needs review"
     assert row_mark(dialog.model_table, "DiffNet") == "Completed; limited conclusion"
     assert row_mark(dialog.model_table, "TruFor") == "Informational or not checked"
+
+
+def test_run_all_checks_in_order_and_preserve_decision(qtbot, saved_case, monkeypatch):
+    repo, image, values = saved_case
+    stages = []
+    monkeypatch.setattr("euroid_forensics.fraud_detection.model_runner._config", lambda _: None)
+
+    def scan(data, fields, *, region, use_rapid, progress):
+        assert data == image
+        assert region is None
+        return compare_fields(
+            fields, {key: [(value, 99)] for key, value in values.items()}, engine="Synthetic OCR"
+        )
+
+    monkeypatch.setattr("euroid_forensics.ui.ktp_admin.assess_saved_card", scan)
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog._evidence_ready)
+    for method in ("_run_ocr", "_inspect_file", "_run_models", "_run_visual"):
+        original = getattr(dialog, method)
+
+        def track(*args, original=original, method=method, **kwargs):
+            stages.append(method)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(dialog, method, track)
+    dialog.tabs.setCurrentWidget(dialog.evidence_tab)
+    qtbot.mouseClick(dialog.run_all_button, Qt.MouseButton.LeftButton)
+    assert dialog._batch_active
+    assert not dialog.run_all_button.isEnabled()
+    assert not dialog.save.isEnabled()
+    qtbot.waitUntil(lambda: not dialog._batch_active and dialog.worker is None, timeout=20000)
+    assert stages == ["_run_ocr", "_inspect_file", "_run_models", "_run_visual"]
+    assert dialog.batch_progress.value() == 4
+    assert "All available checks attempted" in dialog.batch_status.text()
+    assert "not configured" in dialog.batch_status.text()
+    assert dialog.tabs.currentWidget() is dialog.evidence_tab
+    saved = repo.load_review("legacy-case")
+    assert saved.admin_ocr is not None
+    assert set(saved.forensics) >= {"file", "models", "visual"}
+    assert saved.status == "Pending review"
+    assert saved.decided_at is None
+    assert dialog.run_all_button.isEnabled()
+
+
+def test_batch_failure_continues_and_stop_prevents_later_stages(qtbot, saved_case, monkeypatch):
+    repo, _, _ = saved_case
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog._evidence_ready)
+    monkeypatch.setattr("euroid_forensics.fraud_detection.model_runner._config", lambda _: None)
+
+    def fail(*args):
+        raise ValueError("Synthetic OCR failure")
+
+    monkeypatch.setattr(dialog, "_run_ocr", fail)
+    dialog._run_all_checks()
+    qtbot.waitUntil(lambda: not dialog._batch_active, timeout=20000)
+    assert "Synthetic OCR failure" in dialog.batch_status.text()
+    assert dialog.batch_progress.value() == 4
+    assert "visual" in repo.load_review("legacy-case").forensics
+    assert tab_mark(dialog, dialog.ocr_tab) == "Needs review"
+    dialog._run_all_checks()
+    dialog._stop_all_checks()
+    qtbot.waitUntil(lambda: not dialog._batch_active, timeout=20000)
+    assert dialog.batch_progress.value() == 1
+    assert "Stopped after 1 of 4 stages" in dialog.batch_status.text()
+    assert dialog.run_all_button.isEnabled()
