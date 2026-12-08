@@ -64,3 +64,22 @@ The retained set must not be used for tuning. A new independent test set is need
 after any feature/model selection prompted by these results. This experiment is
 not a KTP-el validation and does not change case-review decisions. JPEG-specific
 diagnostics and AI fusion are outside this initial baseline.
+
+### Second-stage classical validation
+
+The classical_validation CLI uses 20 development training, 20 separate
+validation, and 30 fresh retained groups per class. The first 20 retained
+groups per class from the previous study are excluded. Group overlap and
+duplicate file hashes (including the excluded set) are rejected. The protocol
+assumes the original pilot manifests are unchanged and does not establish
+independence from upstream model datasets.
+
+    .\.venv\Scripts\python.exe -m euroid_forensics.fraud_detection.classical_validation D:\euroid-datasets\FantasyID\extracted\FantasyID D:\euroid-datasets\FantasyID\pilot-v1\train-manifest.csv D:\euroid-datasets\FantasyID\pilot-v1\test-manifest.csv D:\euroid-datasets\FantasyID\pilot-v1\classical-validation.json
+
+Compare the fixed baseline and a validation-selected research decision rule
+on exactly the same fresh complete-case cohort. Reports contain only aggregate
+ROC-AUC, balanced accuracy, false-alert and missed-alteration counts and
+Wilson 95% intervals, separated by source format. They do not export the
+classifier, individual predictions, or decision thresholds. The held-out set
+must not be reused for development. This is a FantasyID study, not a verified
+KTP-el operating point; the application continues to require manual review.
