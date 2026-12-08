@@ -3,7 +3,6 @@ import io
 
 from PIL import Image
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QScrollArea
 
 from euroid_forensics.storage.case_repository import CaseRepository
 from euroid_forensics.ui.ktp_admin import CaseReviewDialog
@@ -39,7 +38,23 @@ def test_intake_and_admin_windows_resize_with_accessible_actions(qtbot, tmp_path
     repo = CaseRepository(tmp_path / "cases.sqlite3")
     intake = KtpIntakeDialog(repo)
     assert intake.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
-    assert_resize(qtbot, intake, intake.findChild(QScrollArea), intake.next)
+    qtbot.addWidget(intake)
+    intake.show()
+    intake.country.setCurrentIndex(1)
+    intake.document.setCurrentIndex(1)
+    intake.next.click()
+    assert intake.pages.currentIndex() == 1
+    for width, height in ((1160, 760), (640, 460), (980, 680), (500, 380)):
+        intake.resize(width, height)
+        qtbot.waitUntil(lambda: intake.width() == width and intake.height() == height)
+        for control in (intake.back, intake.next):
+            assert control.isVisible()
+            assert intake.rect().contains(
+                control.rect().translated(control.mapTo(intake, control.rect().topLeft()))
+            )
+        assert intake.message.isHidden()
+        if width >= 980 and height >= 680:
+            assert intake.pages.currentWidget().verticalScrollBar().maximum() == 0
     buffer = io.BytesIO()
     Image.new("RGB", (964, 1280), "white").save(buffer, format="JPEG")
     data = buffer.getvalue()
