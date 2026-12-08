@@ -40,18 +40,19 @@ def assess_ktp_consistency(
 
 def _assess_address(values: Mapping[str, str], candidates: Mapping[str, str]) -> tuple[str, str]:
     address = dict(values)
-    provisional = []
+    ocr_only = []
     for key, label in ADDRESS_LEVELS:
         if not address.get(key) and (candidate := candidates.get(key)):
             address[key] = candidate
-            provisional.append(f"{label} = {candidate}")
+            ocr_only.append(f"{label} = {candidate}")
     result, evidence = assess_administrative_address(address)
-    if provisional:
-        result = {
-            CONSISTENT: "Provisional match",
-            INCONSISTENT: "Provisional mismatch",
-        }.get(result, result)
-        evidence += f" OCR only: {', '.join(provisional)}. Confirm on the original card."
+    if ocr_only:
+        evidence += f" OCR only: {', '.join(ocr_only)}."
+        if result == INCONSISTENT:
+            return (
+                "Provisional mismatch",
+                evidence + " Confirm the OCR readings on the original card.",
+            )
     return result, evidence
 
 

@@ -4,7 +4,7 @@ import re
 import sqlite3
 import unicodedata
 from collections.abc import Mapping
-from contextlib import closing
+from contextlib import closing, contextmanager
 from importlib.resources import as_file, files
 
 REFERENCE_VERSION = "Kemendagri 2025 · wilayah d68e8d5"
@@ -56,6 +56,29 @@ def region_label(level: int, value: str) -> tuple[str, str]:
     return name, kind
 
 
+@contextmanager
+def _open_reference():
+    reference = files("euroid_forensics").joinpath("assets", "indonesia_regions", REFERENCE_FILE)
+    with as_file(reference) as file_path:
+        with closing(sqlite3.connect(f"{file_path.as_uri()}?mode=ro&immutable=1", uri=True)) as db:
+            yield db
+
+
+def is_known_regency_or_city(value: str) -> bool:
+    """Check the place name without assuming it is the cardholder's residence."""
+    name, kind = region_label(2, value)
+    try:
+        with _open_reference() as db:
+            match = db.execute(
+                "SELECT 1 FROM region WHERE level = 2 AND name_key = ? "
+                "AND (? = '' OR kind = ?) LIMIT 1",
+                (name, kind, kind),
+            ).fetchone()
+            return match is not None
+    except (OSError, sqlite3.Error):
+        return False
+
+
 def assess_administrative_address(values: Mapping[str, str]) -> tuple[str, str]:
     parts = [
         region_label(level, values.get(key, "")) for level, (key, _) in enumerate(ADDRESS_LEVELS, 1)
@@ -69,13 +92,9 @@ def assess_administrative_address(values: Mapping[str, str]) -> tuple[str, str]:
             f"Confirm the following on the original card: {', '.join(missing)}.",
         )
 
-    reference = files("euroid_forensics").joinpath("assets", "indonesia_regions", REFERENCE_FILE)
     try:
-        with as_file(reference) as file_path:
-            with closing(
-                sqlite3.connect(f"{file_path.as_uri()}?mode=ro&immutable=1", uri=True)
-            ) as db:
-                return _resolve_path(db, parts)
+        with _open_reference() as db:
+            return _resolve_path(db, parts)
     except (OSError, sqlite3.Error):
         return (
             "Needs manual review",

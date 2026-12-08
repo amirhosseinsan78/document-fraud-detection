@@ -10,12 +10,13 @@ import subprocess
 import sys
 import unicodedata
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from euroid_forensics.document_validation.indonesia_regions import is_known_regency_or_city
 from euroid_forensics.domain.ktp_intake import FIELDS, validate_fields
 from euroid_forensics.image_processing.loading import decode_image
 from euroid_forensics.image_processing.quality import assess_quality
@@ -28,6 +29,8 @@ OCR_ONLY = "Read by OCR only"
 NO_COMPARABLE_SUBMITTED = "No comparable submitted value"
 FORMAT_MATCH = "Match (format only)"
 NO_VALUE = "No value detected"
+MIN_FIELD_SCORE = 85
+AMBIGUOUS_ADJACENT_VALUE = "Ambiguous adjacent value"
 
 LABELS = (
     (r"NIK", "nik"),
@@ -380,13 +383,17 @@ def compare_fields(fields, readings, *, engine=None, note=None, evidence=None):
             entry = {}
         expected_value = entry.get("value")
         candidate, conf = readable.get(key, (None, None))
-        reliable = recognizable and conf is not None and conf >= (90 if key == "nik" else 85)
+        minimum_score = 90 if key == "nik" else MIN_FIELD_SCORE
+        reliable = recognizable and conf is not None and conf >= minimum_score
         records = evidence.get(key, []) if evidence else []
         absent = entry.get("state") == "not supplied" or (not field.required and key not in fields)
         label_only = any(e.get("assignment") == "Label detected; no value read" for e in records)
+        no_candidate = not readings.get(key) and all(
+            e.get("assignment") == "Label detected; no value read" for e in records
+        )
         if absent:
             status = OCR_ONLY if reliable else UNCERTAIN
-            if recognizable and key == "blood_type" and label_only and not readings.get(key):
+            if recognizable and not field.required and no_candidate:
                 status = NO_VALUE
         elif not reliable or not isinstance(expected_value, str):
             status = UNCERTAIN
@@ -405,6 +412,7 @@ def compare_fields(fields, readings, *, engine=None, note=None, evidence=None):
                 reason = (
                     "Conflicting OCR readings"
                     if readings.get(key)
+                    or any(e.get("assignment") == AMBIGUOUS_ADJACENT_VALUE for e in records)
                     else (
                         "Invalid field format; inspect OCR evidence"
                         if any(
@@ -424,7 +432,9 @@ def compare_fields(fields, readings, *, engine=None, note=None, evidence=None):
                 reason = NO_COMPARABLE_SUBMITTED
         elif status == NO_VALUE:
             reason = (
-                "Label detected, but no value read; may be blank or unreadable. Inspect original."
+                "Optional field label found; no value read."
+                if label_only
+                else "No optional value to compare."
             )
         elif status == OCR_ONLY:
             reason = "Read independently; no submitted value to compare"
@@ -594,10 +604,22 @@ def _read_validity_boxes(items, readings, evidence):
                 [rect],
                 assignment="Adjacent labelled value",
             )
+        elif len(candidates) > 1 and not readings.get("valid_until"):
+            for _, _, _, value, score, rect in candidates:
+                _add_evidence(
+                    evidence,
+                    "valid_until",
+                    value,
+                    None,
+                    "RapidOCR",
+                    [rect],
+                    raw_confidence=score,
+                    assignment=AMBIGUOUS_ADJACENT_VALUE,
+                )
 
 
 def _unlabelled_issue_pair(items, readings, *, evidence=None, reserved=None):
-    """Read a distinct lower-right place/date pair as a manual-review candidate.
+    """Read a distinct lower-right place/date pair and corroborate its assignment.
 
     No submitted value or inferred location is used. Ambiguous layouts are ignored.
     """
@@ -630,14 +652,41 @@ def _unlabelled_issue_pair(items, readings, *, evidence=None, reserved=None):
             pairs.append((place, (text, score, rect)))
     if len(pairs) != 1:
         return {}
-    place, (date, date_score, date_rect) = pairs[0]
+    place, (date_text, date_score, date_rect) = pairs[0]
     if reserved is not None:
         reserved.update((tuple(place[5]), tuple(date_rect)))
-    confidence = min(place[4], date_score, 84)
-    for key, value, raw_score, rect in (
+    confidence = min(place[4], date_score)
+    birth_readings = readings["birth_date"]
+    birth_dates = {_canonical("birth_date", value) for value, _ in birth_readings}
+    birth_date = next(iter(birth_dates)) if len(birth_dates) == 1 else None
+    issue_date = _canonical("issue_date", date_text)
+    issue_fields = (
         ("issue_place", place[3], place[4], place[5]),
-        ("issue_date", date, date_score, date_rect),
+        ("issue_date", date_text, date_score, date_rect),
+    )
+    agrees_with_labels = all(
+        _canonical(key, labelled) == _canonical(key, value)
+        for key, value, _, _ in issue_fields
+        for labelled, _ in readings.get(key, ())
+    )
+    validity_dates = {
+        _canonical("valid_until", value) for value, _ in readings.get("valid_until", ())
+    }
+    assignment = "Unlabelled layout candidate"
+    if (
+        confidence >= MIN_FIELD_SCORE
+        and agrees_with_labels
+        and max(score for _, score in birth_readings) >= MIN_FIELD_SCORE
+        and birth_date is not None
+        and issue_date is not None
+        and issue_date not in validity_dates
+        and birth_date <= issue_date <= date.today().isoformat()
+        and is_known_regency_or_city(place[3])
     ):
+        assignment = "Issue pair supported by the place reference and date chronology"
+    else:
+        confidence = min(confidence, MIN_FIELD_SCORE - 1)
+    for key, value, raw_score, rect in issue_fields:
         _add_evidence(
             evidence,
             key,
@@ -646,9 +695,9 @@ def _unlabelled_issue_pair(items, readings, *, evidence=None, reserved=None):
             "RapidOCR",
             [rect],
             raw_confidence=raw_score,
-            assignment="Unlabelled layout candidate",
+            assignment=assignment,
         )
-    return {"issue_place": [(place[3], confidence)], "issue_date": [(date, confidence)]}
+    return {"issue_place": [(place[3], confidence)], "issue_date": [(date_text, confidence)]}
 
 
 def _rapid_python():

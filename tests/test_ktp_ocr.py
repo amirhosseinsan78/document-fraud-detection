@@ -280,7 +280,7 @@ def test_optional_fields_are_read_without_overwriting_submitted_values():
     assert result["occupation"]["value"] == "SYNTHETIC WORKER"
     assert result["marital_status"]["status"] == OCR_ONLY
     assert result["issue_place"]["status"] == UNCERTAIN
-    assert result["issue_date"]["status"] == UNCERTAIN
+    assert result["issue_date"]["status"] == NO_VALUE
     assert form["occupation"]["value"] is None
     supplied = validate_fields(VALUES | {"occupation": "OTHER JOB"}, {})
     assert compare_fields(supplied, readings)["fields"]["occupation"]["status"] == MISMATCH
@@ -310,14 +310,25 @@ def test_address_format_does_not_hide_changed_letters_or_numbers(submitted, read
     assert form["address"]["value"] == submitted
 
 
-def test_unlabelled_issue_pair_is_saved_for_manual_review():
-    def box(x, y, text):
+@pytest.mark.parametrize(
+    "place, issued, score, expected",
+    [
+        ("LEBAK", "01-01-2020", 98, OCR_ONLY),
+        ("SAMPLE CITY", "01-01-2020", 98, UNCERTAIN),
+        ("LEBAK", "01-01-1999", 98, UNCERTAIN),
+        ("LEBAK", "01-01-2999", 98, UNCERTAIN),
+        ("LEBAK", "01-01-2020", 84, UNCERTAIN),
+    ],
+)
+def test_unlabelled_issue_pair_requires_corroboration(place, issued, score, expected):
+    def box(x, y, text, confidence=98):
         return {
             "box": [[x, y], [x + 80, y], [x + 80, y + 18], [x, y + 18]],
             "text": text,
-            "confidence": 98,
+            "confidence": confidence,
         }
 
+    evidence = defaultdict(list)
     readings = read_rapid_fields(
         [
             box(20, 20, "NIK"),
@@ -328,15 +339,23 @@ def test_unlabelled_issue_pair_is_saved_for_manual_review():
             box(240, 100, "Test City, 01-01-2000"),
             box(20, 180, "Pekerjaan"),
             box(240, 180, "TEST WORK"),
-            box(600, 200, "SAMPLE CITY"),
-            box(600, 230, "01-01-2020"),
-        ]
+            box(600, 200, place),
+            box(600, 230, issued, score),
+        ],
+        evidence=evidence,
     )
-    result = compare_fields(validate_fields(VALUES, {}), readings)["fields"]
-    assert result["issue_place"]["value"] == "SAMPLE CITY"
-    assert result["issue_date"]["value"] == "01-01-2020"
-    assert result["issue_place"]["status"] == UNCERTAIN
-    assert result["issue_date"]["status"] == UNCERTAIN
+    form = validate_fields(VALUES, {})
+    result = compare_fields(form, readings, evidence=evidence)["fields"]
+    assert result["issue_place"]["value"] == place
+    assert result["issue_date"]["value"] == issued
+    assert result["issue_place"]["status"] == expected
+    assert result["issue_date"]["status"] == expected
+    assert result["issue_date"]["ocr_confidence"] == score
+    assert form["issue_date"]["value"] is None
+    if expected == OCR_ONLY:
+        assert "date chronology" in result["issue_date"]["evidence"][0]["assignment"]
+        supplied = validate_fields(VALUES | {"issue_date": "02-01-2020"}, {})
+        assert compare_fields(supplied, readings)["fields"]["issue_date"]["status"] == MISMATCH
 
 
 def test_optional_labels_spacing_and_evidence_coordinates():
@@ -401,7 +420,7 @@ def test_manual_review_exposes_conflict_and_no_value_reasons():
     result = compare_fields(validate_fields(VALUES, {}), readings)["fields"]
     assert result["occupation"]["reason"] == "Conflicting OCR readings"
     assert len(result["occupation"]["candidates"]) == 2
-    assert result["issue_place"]["reason"] == "No reliable value extracted"
+    assert result["issue_place"]["status"] == NO_VALUE
 
 
 def test_separate_recognition_and_decision_scores_and_date_display():
@@ -471,8 +490,12 @@ def test_empty_label_and_offset_validity_value():
     )
 
     # If two independent candidate values are adjacent, do not choose one.
-    readings = read_rapid_fields(boxes + [box(350, 313, "02022030")])
+    evidence = defaultdict(list)
+    readings = read_rapid_fields(boxes + [box(350, 313, "02022030")], evidence=evidence)
     assert not readings.get("valid_until")
+    result = compare_fields(form, readings, evidence=evidence)["fields"]["valid_until"]
+    assert result["status"] == UNCERTAIN
+    assert result["reason"] == "Conflicting OCR readings"
 
 
 def test_layout_reserves_issue_pair_without_merging_into_left_fields():

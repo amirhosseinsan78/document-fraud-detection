@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from euroid_forensics.domain.ktp_intake import PROFILE, PROFILE_REVISION, validate_fields
+from euroid_forensics.document_validation.profiles import DOCUMENT_PROFILES, KTP_PROFILE
 from euroid_forensics.fraud_detection.map_cache import pack_map, unpack_map
 from euroid_forensics.image_processing.loading import MAX_BYTES, MAX_PIXELS
 from euroid_forensics.ocr.ktp import MISMATCH
@@ -37,6 +37,7 @@ class CaseReview:
     admin_ocr: dict | None
     forensics: dict | None = None
     image_size: int | None = None
+    profile_revision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -131,14 +132,16 @@ class CaseRepository:
         expected_revision: int | None = None,
         confirmed_review: bool = False,
     ) -> str:
-        fields = validate_fields(values, address_states)
+        fields = KTP_PROFILE.validate_fields(values, address_states)
         if not image or len(image) > MAX_BYTES:
             raise ValueError("Choose a valid card image before submitting.")
         form = json.dumps(
-            {"profile_revision": PROFILE_REVISION, "fields": fields}, ensure_ascii=False
+            {"profile_revision": KTP_PROFILE.revision, "fields": fields}, ensure_ascii=False
         )
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         review = ocr or {}
+        if "source_image_sha256" in review and review["source_image_sha256"] != image_sha256:
+            raise ValueError("OCR source does not match the submitted image.")
         status = (
             RETURNED
             if not confirmed_review
@@ -149,22 +152,29 @@ class CaseRepository:
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
-                "SELECT form_json, image_sha256, revision, status FROM ktp_cases WHERE id = ?",
+                "SELECT form_json, image_sha256, revision, status, profile FROM ktp_cases WHERE id = ?",
                 (case_id,),
             ).fetchone()
+            if existing is not None:
+                try:
+                    saved_revision = json.loads(existing[0]).get("profile_revision")
+                except (ValueError, TypeError, AttributeError, RecursionError) as exc:
+                    raise ValueError("The saved form cannot be read.") from exc
+                if DOCUMENT_PROFILES.require(existing[4], saved_revision) is not KTP_PROFILE:
+                    raise ValueError("This case does not belong to the KTP intake workspace.")
             if existing is None:
                 if expected_revision is not None:
                     raise ValueError("The original submission no longer exists.")
                 conn.execute(
                     "INSERT INTO ktp_cases (id, created_at, profile, status, form_json, "
                     "image_sha256, image, ocr_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (case_id, now, PROFILE, status, form, image_sha256, image, ocr_json),
+                    (case_id, now, KTP_PROFILE.scope, status, form, image_sha256, image, ocr_json),
                 )
             elif expected_revision is None:
                 if existing[:3] != (form, image_sha256, 1):
                     raise ValueError("This case ID already has a different submission.")
             elif existing[:3] != (form, image_sha256, expected_revision + 1):
-                if existing[2:] != (expected_revision, RETURNED):
+                if existing[2:4] != (expected_revision, RETURNED):
                     raise ValueError("This case has changed. Reopen it before submitting again.")
                 if existing[:2] == (form, image_sha256):
                     raise ValueError("Update the form or replace the photo before resubmitting.")
@@ -229,7 +239,9 @@ class CaseRepository:
         if row is None:
             raise ValueError("This case is no longer available.")
         try:
-            fields = json.loads(row[4])["fields"]
+            form = json.loads(row[4])
+            fields = form["fields"]
+            revision = form.get("profile_revision")
             if not isinstance(fields, dict):
                 raise ValueError
         except (TypeError, ValueError, KeyError, RecursionError) as exc:
@@ -242,10 +254,13 @@ class CaseRepository:
             _read_ocr(row[11]) if row[11] is not None else None,
             {kind: _read_forensics(raw) for kind, raw in forensic_rows},
             image_size=row[12],
+            profile_revision=revision if isinstance(revision, str) else None,
         )
 
     def save_admin_ocr(self, case: CaseReview, result: dict) -> None:
         """Record evidence for exactly the revision reviewed by the admin."""
+        if "source_image_sha256" in result and result["source_image_sha256"] != case.image_sha256:
+            raise ValueError("OCR source does not match the reviewed image.")
         payload = json.dumps(result, ensure_ascii=False, allow_nan=False)
         with closing(self._connect()) as conn, conn:
             saved = conn.execute(
@@ -262,7 +277,7 @@ class CaseRepository:
         self, case: CaseReview, kind: str, report: dict, *, results=(), shape=None
     ) -> None:
         """Save summary and optional quantized visual maps in one transaction."""
-        if kind not in {"file", "models"}:
+        if kind not in {"file", "models", "visual"}:
             raise ValueError("Unknown forensic report type.")
         payload = json.dumps(report, ensure_ascii=False, allow_nan=False)
         if len(payload) > 65536:
@@ -337,7 +352,7 @@ class CaseRepository:
                         continue
         return results
 
-    def record_decision(self, case_id: str, status: str, reason: str) -> None:
+    def record_decision(self, case_id: str, status: str, reason: str) -> str:
         if status not in {APPROVED, REJECTED, PHOTO_REQUESTED}:
             raise ValueError("Choose a supported decision.")
         reason = reason.strip()
@@ -359,6 +374,7 @@ class CaseRepository:
                 "INSERT INTO ktp_decisions (case_id, status, reason, decided_at) VALUES (?, ?, ?, ?)",
                 (case_id, status, reason, decided_at),
             )
+        return decided_at
 
 
 def _read_ocr(raw):

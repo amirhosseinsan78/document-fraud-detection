@@ -2,11 +2,12 @@
 
 import math
 import sqlite3
+from dataclasses import replace
 from datetime import datetime, timezone
 from functools import partial
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -25,8 +26,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from euroid_forensics.document_validation.indonesia_regions import ADDRESS_LEVELS
-from euroid_forensics.document_validation.ktp_consistency import assess_ktp_consistency
+from euroid_forensics.document_validation.ktp_consistency import (
+    CONSISTENT,
+    INCONSISTENT,
+    REVIEW,
+)
+from euroid_forensics.document_validation.profiles import DOCUMENT_PROFILES, KTP_PROFILE
+from euroid_forensics.document_validation.validation_context import (
+    select_ocr_report,
+    select_validation_inputs,
+)
+from euroid_forensics.document_validation.visual import describe_geometry, inspect_geometry
+from euroid_forensics.domain.evidence import aggregate_evidence
+from euroid_forensics.domain.investigation import build_investigation_report
 from euroid_forensics.domain.ktp_intake import FIELDS
 from euroid_forensics.fraud_detection.model_runner import run_models
 from euroid_forensics.fraud_detection.provenance import (
@@ -45,7 +57,6 @@ from euroid_forensics.ocr.ktp import (
     FORMAT_MATCH,
     MATCH,
     MISMATCH,
-    NO_COMPARABLE_SUBMITTED,
     NO_VALUE,
     OCR_ONLY,
     UNCERTAIN,
@@ -62,6 +73,7 @@ from euroid_forensics.storage.case_repository import (
 )
 from euroid_forensics.ui.forensics_view import ForensicsView
 from euroid_forensics.ui.image_view import ImageView
+from euroid_forensics.ui.investigation_report import InvestigationReportDialog
 from euroid_forensics.ui.ocr_progress import OcrProgress
 from euroid_forensics.ui.resizable import (
     AdaptiveToolbar,
@@ -69,7 +81,28 @@ from euroid_forensics.ui.resizable import (
     dialog_workspace,
     scrollable_workspace,
 )
+from euroid_forensics.ui.review_marks import LABELS, ReviewMark, mark_item, status_icon
 from euroid_forensics.ui.worker import Worker
+
+OCR_MARKS = {
+    MATCH: ReviewMark.PASS,
+    FORMAT_MATCH: ReviewMark.PASS,
+    MISMATCH: ReviewMark.RISK,
+    OCR_ONLY: ReviewMark.PASS,
+    UNCERTAIN: ReviewMark.REVIEW,
+}
+CONSISTENCY_MARKS = {
+    CONSISTENT: ReviewMark.PASS,
+    INCONSISTENT: ReviewMark.RISK,
+    REVIEW: ReviewMark.REVIEW,
+    "Provisional mismatch": ReviewMark.REVIEW,
+}
+MODEL_RISK_MARKS = {
+    "Low": ReviewMark.PASS,
+    "Medium": ReviewMark.RISK,
+    "High": ReviewMark.RISK,
+    "Critical": ReviewMark.RISK,
+}
 
 
 class CaseReviewDialog(QDialog):
@@ -82,6 +115,19 @@ class CaseReviewDialog(QDialog):
         self.worker = None
         self.comparison = {}
         self.admin_result = None
+        self._evidence_ready = False
+        self._report_rows = ()
+        self._report_model_level = "Not assessed"
+        self.document_profile = None
+        self._evidence_file = None
+        self._visual_report = None
+        self._evidence_models = []
+        self._evidence_consistency = []
+        self._evidence_ocr_source = "Submission OCR"
+        self._ocr_binding = "No OCR report"
+        self._ocr_only_address_count = 0
+        self._submission_comparison = {}
+        self._tab_marks = {}
         self.setWindowTitle("Review KTP-el case")
         box = dialog_workspace(self, 1100, 760, scroll=False)
         box.setContentsMargins(12, 10, 12, 10)
@@ -91,8 +137,15 @@ class CaseReviewDialog(QDialog):
         self.case_header.setWordWrap(True)
         self.case_header.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         box.addWidget(self.case_header)
+        legend = QLabel(
+            "✓ Local check passed  ·  × Risk or discrepancy  ·  ! Needs review  ·  "
+            "– Informational or not checked"
+        )
+        legend.setWordWrap(True)
+        box.addWidget(legend)
 
         self.tabs = QTabWidget()
+        self.tabs.setIconSize(QSize(16, 16))
         self.tabs.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.tabs.setMinimumSize(0, 0)
         preview = QWidget()
@@ -133,7 +186,8 @@ class CaseReviewDialog(QDialog):
         preview_layout.addWidget(AdaptiveToolbar(zoom_group, actions_group))
         preview_layout.addWidget(self.card, 1)
         self.preview_page = preview
-        self.tabs.addTab(scrollable_workspace(preview), "Document Preview")
+        self.preview_tab = scrollable_workspace(preview)
+        self.tabs.addTab(self.preview_tab, "Document Preview")
 
         self.form = QTableWidget(0, 6)
         self.form.setAccessibleName("Comparison of submitted card fields with OCR")
@@ -284,6 +338,78 @@ class CaseReviewDialog(QDialog):
         model_layout.addWidget(self.forensics_view, 1)
         self.model_tab = scrollable_workspace(model_page)
         self.tabs.addTab(self.model_tab, "AI model results")
+        overview = QWidget()
+        overview_layout = CompactPageLayout(overview)
+        overview_layout.setContentsMargins(6, 6, 6, 6)
+        self.evidence_note = QLabel("Loading evidence overview.")
+        self.evidence_note.setWordWrap(True)
+        self.evidence_note.setTextFormat(Qt.TextFormat.PlainText)
+        overview_layout.addWidget(self.evidence_note)
+        self.review_summary = QLabel("Review summary unavailable.")
+        self.review_summary.setWordWrap(True)
+        self.review_summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.review_summary.setAccessibleName("Local review status counts")
+        overview_layout.addWidget(self.review_summary)
+        self.review_next = QPushButton("Inspect first flagged section")
+        self.review_next.setAutoDefault(False)
+        self.review_next.setEnabled(False)
+        self.review_next.clicked.connect(self._inspect_flagged_section)
+        overview_layout.addWidget(self.review_next)
+        self.report_button = QPushButton("Investigation report")
+        self.report_button.setAutoDefault(False)
+        self.report_button.setEnabled(False)
+        self.report_button.clicked.connect(self._open_investigation)
+        overview_layout.addWidget(self.report_button)
+        self.evidence_table = QTableWidget(0, 5)
+        self.evidence_table.setAccessibleName("Case evidence overview")
+        self.evidence_table.setHorizontalHeaderLabels(
+            ["Layer", "Source", "Status", "Observation", "Limitation / next step"]
+        )
+        self.evidence_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.evidence_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.evidence_table.setWordWrap(True)
+        self.evidence_table.setAlternatingRowColors(True)
+        self.evidence_table.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.evidence_table.verticalHeader().hide()
+        evidence_header = self.evidence_table.horizontalHeader()
+        for column in (0, 1, 2):
+            evidence_header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        for column in (3, 4):
+            evidence_header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        evidence_header.sectionResized.connect(
+            lambda *_: self.evidence_table.resizeRowsToContents()
+        )
+        self.evidence_table.cellDoubleClicked.connect(self._open_evidence_source)
+        overview_layout.addWidget(self.evidence_table, 1)
+        self.evidence_tab = scrollable_workspace(overview)
+        self.tabs.addTab(self.evidence_tab, "Evidence Overview")
+        visual_page = QWidget()
+        visual_layout = CompactPageLayout(visual_page)
+        visual_layout.setContentsMargins(6, 6, 6, 6)
+        self.visual_note = QLabel("Visual geometry not assessed.")
+        self.visual_note.setWordWrap(True)
+        self.visual_note.setTextFormat(Qt.TextFormat.PlainText)
+        visual_layout.addWidget(self.visual_note)
+        self.visual_button = QPushButton("Run visual geometry checks")
+        self.visual_button.setAutoDefault(False)
+        self.visual_button.clicked.connect(self._check_visual)
+        visual_layout.addWidget(self.visual_button)
+        self.visual_preview = QPushButton("Inspect outline on original photo")
+        self.visual_preview.setAutoDefault(False)
+        self.visual_preview.setEnabled(False)
+        self.visual_preview.clicked.connect(self._inspect_outline)
+        visual_layout.addWidget(self.visual_preview)
+        self.visual_view = QLabel(
+            "Geometry only. A possible outline can be another object. "
+            "No country/version template, security feature or authenticity verification."
+        )
+        self.visual_view.setWordWrap(True)
+        visual_layout.addWidget(self.visual_view)
+        visual_layout.addStretch()
+        self.visual_tab = scrollable_workspace(visual_page)
+        self.tabs.addTab(self.visual_tab, "Visual validation")
+        for index in range(self.tabs.count()):
+            self._set_tab_mark(self.tabs.widget(index), ReviewMark.INFO)
         self.tabs.currentChanged.connect(self._resize_table_rows)
         self.result_source = QComboBox()
         self.result_source.setAccessibleName("OCR result source")
@@ -350,11 +476,21 @@ class CaseReviewDialog(QDialog):
         self.details.setVisible(bool(self.details.text()))
         self._run(self._load, self._show_case)
 
+    def _set_tab_mark(self, tab, mark, detail=""):
+        self._tab_marks[tab] = mark
+        index = self.tabs.indexOf(tab)
+        description = " · ".join(filter(None, (LABELS[mark], detail)))
+        self.tabs.setTabIcon(index, status_icon(self.tabs, mark))
+        self.tabs.setTabToolTip(index, description)
+        self.tabs.tabBar().setAccessibleTabName(index, f"{self.tabs.tabText(index)}. {description}")
+
     def _load(self, cancel):
         try:
             case = self.repository.load_review(self.case_id)
         except (sqlite3.Error, OSError) as exc:
             raise ValueError("Could not open the case. Return to the queue and retry.") from exc
+        if DOCUMENT_PROFILES.require(case.profile, case.profile_revision) is not KTP_PROFILE:
+            raise ValueError("This case does not belong to the KTP review workspace.")
         asset = None
         file_issue = None
         if case.image:
@@ -379,6 +515,7 @@ class CaseReviewDialog(QDialog):
         case, asset, file_issue = result
         self.case = case if asset is not None else None
         self.file_case = case
+        self.document_profile = DOCUMENT_PROFILES.require(case.profile, case.profile_revision)
         self.case_header.setText(f"{case.profile} · {case.status}\nCase ID: {case.case_id}")
         self.form.setRowCount(len(FIELDS))
         for row, field in enumerate(FIELDS):
@@ -391,6 +528,7 @@ class CaseReviewDialog(QDialog):
             submitted.setToolTip(submitted.text())
             self.form.setItem(row, 1, submitted)
         self.admin_result = case.admin_ocr
+        self._submission_comparison, _ = select_ocr_report(case.ocr, case.image_sha256)
         self.result_source.blockSignals(True)
         self.result_source.clear()
         self.result_source.addItem("Submission OCR · original user-review evidence", "submission")
@@ -411,15 +549,18 @@ class CaseReviewDialog(QDialog):
             )
             self.details.setText(reason)
             self.details.show()
+            self._set_tab_mark(self.preview_tab, ReviewMark.RISK, reason)
             self._show_file_checks(file_issue)
         else:
             self.card.set_asset(asset)
+            self._set_tab_mark(self.preview_tab, ReviewMark.PASS, "Stored photo matches and opens.")
         self.forensics_view.set_results(asset, [])
         reports = case.forensics or {}
         if asset is not None:
             file_report = reports.get("file", {})
             if isinstance(file_report.get("checks"), list):
                 self._show_file_checks(file_report, restored=True)
+            self._show_visual(reports.get("visual"))
             model_report = reports.get("models", {})
             if isinstance(model_report.get("results"), list):
                 self._show_models(
@@ -437,6 +578,146 @@ class CaseReviewDialog(QDialog):
             self.details.setText("\n".join(filter(None, (self.details.text(), decision))))
             self.details.show()
 
+        self._evidence_ready = True
+        self._refresh_evidence()
+
+    def _refresh_evidence(self):
+        if not self._evidence_ready or self.file_case is None:
+            return
+        case = self.file_case
+        self.evidence_note.setText(
+            f"Revision {case.revision} | SHA-256: {case.image_sha256}\n"
+            f"Rule profile: {self.document_profile.scope} | {self.document_profile.revision}\n"
+            "Local observations only. No combined authenticity verdict. "
+            "Double-click a row to inspect its source."
+        )
+        rows = aggregate_evidence(
+            source_sha256=case.image_sha256,
+            photo_verified=self.case is not None
+            and getattr(self.card.asset, "sha256", None) == case.image_sha256,
+            ocr=self.comparison,
+            ocr_source=self._evidence_ocr_source,
+            ocr_binding=self._ocr_binding,
+            ocr_only_address_count=self._ocr_only_address_count,
+            consistency=self._evidence_consistency,
+            file_report=self._evidence_file,
+            models=self._evidence_models,
+            visual_report=self._visual_report,
+            image_width=getattr(self.card.asset, "width", None),
+            image_height=getattr(self.card.asset, "height", None),
+        )
+        self._report_rows = rows
+        self.evidence_table.setRowCount(len(rows))
+        source_tabs = {
+            "Upload snapshot": self.preview_tab,
+            "File and provenance": self.file_tab,
+            "OCR comparison": self.ocr_tab,
+            "Document consistency": self.consistency_tab,
+            "Visual validation": self.visual_tab,
+        }
+        for row, finding in enumerate(rows):
+            values = (
+                finding.section,
+                finding.source,
+                finding.status,
+                finding.observation,
+                finding.limitation,
+            )
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                if col == 2:
+                    tab = source_tabs.get(finding.section)
+                    mark = (
+                        self._tab_marks[tab]
+                        if tab is not None
+                        else {
+                            "Consider retake": ReviewMark.RISK,
+                            "Pilot checks available": ReviewMark.PASS,
+                            "Experimental result": ReviewMark.REVIEW,
+                            "Descriptive only": ReviewMark.REVIEW,
+                        }.get(finding.status, ReviewMark.INFO)
+                    )
+                    mark_item(self.evidence_table, item, mark)
+                self.evidence_table.setItem(row, col, item)
+        self.evidence_table.resizeRowsToContents()
+        sources = [tab for tab in self._tab_marks if tab is not self.evidence_tab]
+        marks = [self._tab_marks[tab] for tab in sources]
+        highest = max(marks)
+        detail_mark = highest
+        if highest == ReviewMark.PASS and ReviewMark.INFO in marks:
+            highest = ReviewMark.REVIEW
+            detail_mark = ReviewMark.INFO
+        flagged = [
+            self.tabs.tabText(self.tabs.indexOf(tab))
+            for tab in sources
+            if self._tab_marks[tab] == detail_mark
+        ]
+        detail = ", ".join(flagged)
+        if highest != detail_mark:
+            detail = f"Checks pending: {detail}"
+        self._set_tab_mark(self.evidence_tab, highest, detail)
+        self.review_summary.setText(
+            f"Local sections: {len(marks)} | Passed: {marks.count(ReviewMark.PASS)} | "
+            f"Discrepancies: {marks.count(ReviewMark.RISK)} | "
+            f"Review: {marks.count(ReviewMark.REVIEW)} | "
+            f"Informational / unchecked: {marks.count(ReviewMark.INFO)}. "
+            "These counts are workflow observations, not an authenticity rating."
+        )
+        self.review_next.setEnabled(any(mark != ReviewMark.PASS for mark in marks))
+
+    def _investigation_text(self):
+        if not self._evidence_ready or self.file_case is None or self.worker is not None:
+            raise ValueError("Finish loading or processing the case before preparing a report.")
+        return build_investigation_report(
+            self.file_case,
+            self._report_rows,
+            ocr_source=self._evidence_ocr_source,
+            model_level=self._report_model_level,
+        )
+
+    def _open_investigation(self):
+        try:
+            report = self._investigation_text()
+        except ValueError as exc:
+            self.message.setText(str(exc))
+            return
+        dialog = InvestigationReportDialog(report, self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def _inspect_flagged_section(self):
+        for mark in (ReviewMark.RISK, ReviewMark.REVIEW, ReviewMark.INFO):
+            for index in range(self.tabs.count()):
+                tab = self.tabs.widget(index)
+                if tab is not self.evidence_tab and self._tab_marks.get(tab) == mark:
+                    self.tabs.setCurrentWidget(tab)
+                    return
+
+    def _open_evidence_source(self, row, _column=0):
+        item = self.evidence_table.item(row, 0)
+        if item is None:
+            return
+        target = {
+            "Upload snapshot": self.tabs.widget(0),
+            "File and provenance": self.file_tab,
+            "Photo quality": self.file_tab,
+            "OCR comparison": self.ocr_tab,
+            "Document consistency": self.consistency_tab,
+            "DiffNet": self.model_tab,
+            "TruFor": self.model_tab,
+            "Model comparison": self.model_tab,
+            "Visual validation": self.visual_tab,
+        }.get(item.text())
+        if target is not None:
+            self.tabs.setCurrentWidget(target)
+            if item.text() in ("DiffNet", "TruFor"):
+                self.forensics_view.model.setCurrentIndex(
+                    self.forensics_view.model.findData(item.text())
+                )
+
     def _change_result_source(self, index):
         if self.case is None or index < 0:
             return
@@ -448,8 +729,14 @@ class CaseReviewDialog(QDialog):
         self.form.resizeRowsToContents()
 
     def _show_comparison(self, comparison, *, admin_run):
+        comparison, self._ocr_binding = select_ocr_report(
+            comparison, self.file_case.image_sha256 if self.file_case else None
+        )
         self.comparison = comparison
+        self._evidence_ocr_source = "Admin OCR" if admin_run else "Submission OCR"
         checks = comparison.get("fields", {})
+        marks = []
+        missing_required = False
         self._show_consistency(checks if self.case is not None else {}, admin_run=admin_run)
         for row, field in enumerate(FIELDS):
             check = checks.get(field.key, {})
@@ -462,7 +749,11 @@ class CaseReviewDialog(QDialog):
             else:
                 read_item.setToolTip(read_value)
             self.form.setItem(row, 2, read_item)
-            original = self.case.ocr.get("fields", {}).get(field.key, {}) if self.case else {}
+            original = (
+                self._submission_comparison.get("fields", {}).get(field.key, {})
+                if self.case
+                else {}
+            )
             submitted_item = self.form.item(row, 1)
             if submitted_item is not None and "user_changed" in original:
                 initial = original.get("initial_suggestion") or "—"
@@ -476,29 +767,39 @@ class CaseReviewDialog(QDialog):
                 )
             status = check.get("status", "Not checked")
             result_item = QTableWidgetItem(status)
-            colors = {
-                MATCH: ("#16794b", "#62d9a1"),
-                FORMAT_MATCH: ("#16794b", "#62d9a1"),
-                OCR_ONLY: ("#175cd3", "#86c5ff"),
-                MISMATCH: ("#b42318", "#ff8888"),
-                UNCERTAIN: ("#946200", "#f4cb75"),
-                NO_VALUE: ("#697586", "#a4b3c6"),
-            }
-            if status in colors:
-                dark = self.form.palette().base().color().lightness() < 128
-                result_item.setForeground(QColor(colors[status][int(dark)]))
-                font = result_item.font()
-                font.setBold(True)
-                result_item.setFont(font)
+            mark = OCR_MARKS.get(status, ReviewMark.INFO) if self.case else ReviewMark.INFO
+            if self.case and field.required and status == NO_VALUE:
+                mark = ReviewMark.REVIEW
+            submitted_entry = self.case.fields.get(field.key) if self.case else None
+            optional_without_values = (
+                self.case is not None
+                and not field.required
+                and status == UNCERTAIN
+                and (
+                    submitted_entry is None
+                    or isinstance(submitted_entry, dict)
+                    and submitted_entry.get("state") == "not supplied"
+                )
+                and not check.get("value")
+                and not alternatives
+                and check.get("reason") in (None, "No reliable value extracted")
+            )
+            if optional_without_values:
+                mark = ReviewMark.INFO
+                result_item.setText("No optional value to compare")
+            missing_required |= field.required and mark == ReviewMark.INFO
+            marks.append(mark)
+            mark_item(self.form, result_item, mark)
             if status == OCR_ONLY:
+                result_item.setText("Accepted OCR reading")
                 result_item.setToolTip(
-                    "Read from photo; not entered by the user. Not a verified comparison."
+                    "OCR accepted the reading from the photo. No form value was available to compare."
                 )
             elif status == FORMAT_MATCH:
                 result_item.setToolTip(
                     "Letters and numbers agree after limited address-format normalization. Check the original for ambiguous word boundaries."
                 )
-            if check.get("reason"):
+            elif check.get("reason") and not optional_without_values:
                 result_item.setToolTip(check["reason"])
             self.form.setItem(row, 3, result_item)
             for column, score, tip in (
@@ -520,6 +821,12 @@ class CaseReviewDialog(QDialog):
                 score_item.setToolTip(tip)
                 self.form.setItem(row, column, score_item)
         self.form.resizeRowsToContents()
+        highest = max(marks, default=ReviewMark.INFO)
+        if highest == ReviewMark.PASS and missing_required:
+            highest = ReviewMark.REVIEW
+        if self._ocr_binding == "Source mismatch":
+            highest = ReviewMark.REVIEW
+        self._set_tab_mark(self.ocr_tab, highest, self._evidence_ocr_source)
         note = comparison.get("note")
         if not note and checks:
             matched = sum(check.get("status") == MATCH for check in checks.values())
@@ -530,53 +837,47 @@ class CaseReviewDialog(QDialog):
             ("Admin OCR · " if admin_run else "")
             + (f"{comparison['engine']} · " if comparison.get("engine") else "")
             + (note or "No saved OCR result. Run OCR on the saved photo to compare fields.")
+            + f" | {self._ocr_binding}"
         )
+        self._refresh_evidence()
 
     def _show_consistency(self, checks, *, admin_run):
-        matching_values = {}
-        for key, check in checks.items():
-            if not isinstance(check, dict) or check.get("status") not in {MATCH, FORMAT_MATCH}:
-                continue
-            value = check.get("normalized") or check.get("value")
-            if isinstance(value, str):
-                matching_values[key] = value
-
-        address_candidates = {}
-        if self.case is not None:
-            for key, _ in ADDRESS_LEVELS:
-                entry = self.case.fields.get(key, {})
-                check = checks.get(key, {})
-                if (
-                    isinstance(entry, dict)
-                    and not entry.get("value")
-                    and entry.get("state") in {"Unreadable", "not supplied"}
-                    and isinstance(check, dict)
-                    and (
-                        check.get("status") == OCR_ONLY
-                        or (
-                            check.get("status") == UNCERTAIN
-                            and check.get("reason") == NO_COMPARABLE_SUBMITTED
-                        )
-                    )
-                ):
-                    value = check.get("value")
-                    if isinstance(value, str) and value.strip():
-                        address_candidates[key] = value
+        inputs = select_validation_inputs(
+            self.case.fields if self.case is not None else {},
+            checks,
+            (field.key for field in self.document_profile.fields),
+        )
+        matching_values = inputs.comparable
+        address_candidates = inputs.provisional_address
+        self._ocr_only_address_count = len(address_candidates)
 
         source = "Admin OCR" if admin_run else "Submission OCR"
         self.consistency_note.setText(
             f"{source} · Uses fields that agree with the submitted form. "
-            "Address checks can show a provisional result from clear OCR-only readings. "
-            "Change the source in OCR Comparison."
+            "A unique match in the address reference passes the address check, "
+            "including when a level comes from a reliable OCR-only reading. "
+            f"Compared inputs: {len(matching_values)}; OCR-only address inputs: {len(address_candidates)}. "
+            f"{self._ocr_binding}. Change the source in OCR Comparison."
         )
-        findings = assess_ktp_consistency(matching_values, address_candidates=address_candidates)
+        findings = self.document_profile.assess_consistency(
+            matching_values, address_candidates=address_candidates
+        )
         self.consistency_table.setRowCount(len(findings))
+        marks = []
         for row, finding in enumerate(findings):
+            mark = CONSISTENCY_MARKS.get(finding[1], ReviewMark.INFO) if checks else ReviewMark.INFO
+            marks.append(mark)
             for column, value in enumerate(finding):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
+                if column == 1:
+                    mark_item(self.consistency_table, item, mark)
                 self.consistency_table.setItem(row, column, item)
         self.consistency_table.resizeRowsToContents()
+        self._set_tab_mark(
+            self.consistency_tab, max(marks, default=ReviewMark.INFO), "Offline field rules"
+        )
+        self._evidence_consistency = findings
 
     def _open_field_details(self, row, _column=0):
         if not 0 <= row < len(FIELDS):
@@ -600,7 +901,7 @@ class CaseReviewDialog(QDialog):
             f"Reason: {check.get('reason') or '—'}",
         ]
         if self.case:
-            original = self.case.ocr.get("fields", {}).get(field.key, {})
+            original = self._submission_comparison.get("fields", {}).get(field.key, {})
             if "user_changed" in original:
                 lines.extend(
                     [
@@ -726,12 +1027,8 @@ class CaseReviewDialog(QDialog):
             for col, value in enumerate((result["model"], status, detail)):
                 item = QTableWidgetItem(value)
                 if col == 1:
-                    dark = self.model_table.palette().base().color().lightness() < 128
-                    item.setForeground(
-                        QColor("#f4cb75" if dark else "#946200")
-                        if status != "Experimental result"
-                        else QColor("#86c5ff" if dark else "#175cd3")
-                    )
+                    mark = ReviewMark.INFO if status == "Not configured" else ReviewMark.REVIEW
+                    mark_item(self.model_table, item, mark)
                 self.model_table.setItem(row, col, item)
         self.model_table.resizeRowsToContents()
         note = f"{completed} of 2 models executed · " + (
@@ -748,9 +1045,57 @@ class CaseReviewDialog(QDialog):
             )
         self.model_note.setText(note)
         self.forensics_view.set_results(self.card.asset, results, assessment=assessment)
+        level = assessment.get("level", "Inconclusive")
+        self._report_model_level = level
+        attempted = any(result["status"] != "Not configured" for result in results)
+        model_mark = MODEL_RISK_MARKS.get(
+            level, ReviewMark.REVIEW if attempted else ReviewMark.INFO
+        )
+        self._set_tab_mark(self.model_tab, model_mark, f"AI assessment: {level}")
+        self._evidence_models = results
+        self._refresh_evidence()
         if not restored:
             self.model_progress.update_stage(100, "Model check attempt finished.")
             self.message.setText(f"Model check finished: {completed} of 2 executed.")
+
+    def _check_visual(self):
+        if self.case is not None and self.worker is None and self.card.asset is not None:
+            self._run(partial(self._run_visual, self.case, self.card.asset), self._show_visual)
+
+    def _run_visual(self, case, asset, cancel):
+        if asset.sha256 != case.image_sha256:
+            raise ValueError("Visual source does not match the reviewed photo.")
+        report = inspect_geometry(asset)
+        if not cancel.is_set():
+            self.repository.save_forensics(case, "visual", report)
+        return report
+
+    def _visual_description(self):
+        asset = self.card.asset
+        return describe_geometry(
+            self._visual_report,
+            asset.sha256 if self.case is not None and asset is not None else None,
+            getattr(asset, "width", None),
+            getattr(asset, "height", None),
+        )
+
+    def _show_visual(self, report):
+        self._visual_report = report
+        status, observation, points = self._visual_description()
+        self.visual_note.setText(f"{status} | {observation}")
+        mark = (
+            ReviewMark.REVIEW if status in {"Candidate only", "No candidate"} else ReviewMark.INFO
+        )
+        self._set_tab_mark(self.visual_tab, mark, observation)
+        self.visual_preview.setEnabled(bool(points))
+        self.card.set_boundary()
+        self._refresh_evidence()
+
+    def _inspect_outline(self):
+        _, _, points = self._visual_description()
+        if points:
+            self.card.set_boundary(points)
+            self.tabs.setCurrentWidget(self.tabs.widget(0))
 
     def _check_file(self):
         if self.file_case is not None and self.worker is None:
@@ -795,9 +1140,31 @@ class CaseReviewDialog(QDialog):
         for row, (check, priority) in enumerate(zip(checks, summary.row_priorities, strict=True)):
             _, status, _ = check
             annotation = priority or neutral_annotations.get(status, "Informational")
+            mark = ReviewMark.INFO
+            if priority:
+                mark = ReviewMark.RISK
+            elif annotation == "No alert":
+                mark = ReviewMark.PASS
             for col, value in enumerate((*check, annotation)):
-                self.forensics_table.setItem(row, col, QTableWidgetItem(value))
+                item = QTableWidgetItem(value)
+                if col == 1:
+                    mark_item(self.forensics_table, item, mark)
+                self.forensics_table.setItem(row, col, item)
         self.forensics_table.resizeRowsToContents()
+        outcomes = {name: status for name, status, _ in checks}
+        file_mark = ReviewMark.INFO
+        if summary.priority != "No file alerts":
+            file_mark = ReviewMark.RISK
+        elif checks:
+            file_mark = ReviewMark.REVIEW
+            if (
+                result.get("version") == FILE_CHECK_VERSION
+                and self.case is not None
+                and outcomes.get("Stored file integrity") == "Consistent"
+                and outcomes.get("File structure") == "Readable"
+            ):
+                file_mark = ReviewMark.PASS
+        self._set_tab_mark(self.file_tab, file_mark, self.file_summary.text())
         notes = self._file_check_explanation(checks, summary.priority, summary.c2pa_status)
         if restored:
             notes.append("Saved report.")
@@ -807,6 +1174,8 @@ class CaseReviewDialog(QDialog):
             self.message.setText("Local file checks complete.")
         self.file_note.setText(" ".join(notes))
         self.file_note.setVisible(bool(notes))
+        self._evidence_file = result
+        self._refresh_evidence()
 
     @staticmethod
     def _file_check_explanation(checks, priority, c2pa_status):
@@ -871,6 +1240,8 @@ class CaseReviewDialog(QDialog):
         result = assess_saved_card(
             case.image, case.fields, region=region, use_rapid=True, progress=progress
         )
+        result = dict(result)
+        result.setdefault("source_image_sha256", case.image_sha256)
         progress(97, "Saving OCR comparison…")
         try:
             self.repository.save_admin_ocr(case, result)
@@ -903,13 +1274,18 @@ class CaseReviewDialog(QDialog):
 
     def _record(self, status, reason, cancel):
         try:
-            self.repository.record_decision(self.case_id, status, reason)
+            decided_at = self.repository.record_decision(self.case_id, status, reason)
         except (sqlite3.Error, OSError) as exc:
             raise ValueError("Could not save the decision. You can retry.") from exc
-        return status, reason
+        return status, reason, decided_at
 
     def _saved(self, result):
-        status, reason = result
+        status, reason, decided_at = result
+        self.file_case = replace(
+            self.file_case, status=status, reason=reason, decided_at=decided_at
+        )
+        if self.case is not None:
+            self.case = self.file_case
         self.case_header.setText(f"Case ID: {self.case_id} · {status}")
         self.details.setText(f"Decision recorded · {status}\nReason: {reason or '—'}")
         self.details.show()
@@ -997,6 +1373,8 @@ class CaseReviewDialog(QDialog):
         self.preview_ocr.setEnabled(self.worker is None and self.case is not None)
         self.forensics_button.setEnabled(self.worker is None and self.file_case is not None)
         self.model_button.setEnabled(self.worker is None and self.case is not None)
+        self.visual_button.setEnabled(self.worker is None and self.case is not None)
+        self.report_button.setEnabled(self.worker is None and self._evidence_ready)
         active = self.worker is None and self.actions.count() > 1
         self.actions.setEnabled(active)
         self.reason.setEnabled(active)

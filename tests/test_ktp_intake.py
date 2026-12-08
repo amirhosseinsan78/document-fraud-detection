@@ -6,9 +6,24 @@ from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog
 
-from euroid_forensics.ocr.ktp import MISMATCH, UNCERTAIN, compare_fields
-from euroid_forensics.storage.case_repository import CaseRepository
+from euroid_forensics.ocr.ktp import MISMATCH, OCR_ONLY, UNCERTAIN, compare_fields
+from euroid_forensics.storage.case_repository import PENDING, CaseRepository, SubmissionReceipt
 from euroid_forensics.ui.ktp_intake import KtpIntakeDialog
+
+
+def test_receipt_warns_about_unresolved_fields_even_when_ocr_has_a_note(qtbot, tmp_path):
+    dialog = KtpIntakeDialog(CaseRepository(tmp_path / "cases.sqlite3"))
+    qtbot.addWidget(dialog)
+
+    def show_receipt(status):
+        report = {"note": "OCR completed", "fields": {"occupation": {"status": status}}}
+        dialog._show_receipt(SubmissionReceipt("synthetic", PENDING, 1, report))
+
+    show_receipt(OCR_ONLY)
+    assert "admin will review" not in dialog.receipt.text()
+    for status in (UNCERTAIN, MISMATCH):
+        show_receipt(status)
+        assert "admin will review" in dialog.receipt.text()
 
 
 def test_ktp_submits_one_photo_to_persistent_queue(qtbot, tmp_path, monkeypatch):

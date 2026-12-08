@@ -139,19 +139,22 @@ def test_address_consistency_checks_the_complete_path(
     assert detail in findings[-1][2]
 
 
+@pytest.mark.parametrize("ocr_only_province", [False, True])
 @pytest.mark.parametrize(
     "village,status",
     [("Sorkam Kanan", "Needs manual review"), ("Desa Sorkam Kanan", "Consistent")],
 )
-def test_address_consistency_uses_explicit_type_to_resolve_same_name(village, status):
-    findings = assess_ktp_consistency(
-        {
-            "province": "Sumatera Utara",
-            "city": "Tapanuli Tengah",
-            "district": "Sorkam Barat",
-            "village": village,
-        }
-    )
+def test_address_consistency_uses_explicit_type_to_resolve_same_name(
+    village, status, ocr_only_province
+):
+    values = {
+        "province": "Sumatera Utara",
+        "city": "Tapanuli Tengah",
+        "district": "Sorkam Barat",
+        "village": village,
+    }
+    candidates = {"province": values.pop("province")} if ocr_only_province else {}
+    findings = assess_ktp_consistency(values, address_candidates=candidates)
     assert findings[-1][1] == status
 
 

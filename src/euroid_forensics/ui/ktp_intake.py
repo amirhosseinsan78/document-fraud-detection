@@ -31,14 +31,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from euroid_forensics.document_validation.profiles import DOCUMENT_PROFILES, KTP_PROFILE
 from euroid_forensics.domain.ktp_intake import (
     ADDRESS_STATES,
     FIELDS,
     OPTIONS,
-    PROFILE_REVISION,
     FieldError,
-    validate_fields,
 )
+from euroid_forensics.domain.review_queue import filter_queue, queue_counts
 from euroid_forensics.image_processing.loading import decode_image, read_image_bytes
 from euroid_forensics.ocr.ktp import (
     MISMATCH,
@@ -48,7 +48,15 @@ from euroid_forensics.ocr.ktp import (
     assess_saved_card,
     compare_fields,
 )
-from euroid_forensics.storage.case_repository import RETURNED, CaseRepository, SubmissionReceipt
+from euroid_forensics.storage.case_repository import (
+    APPROVED,
+    PENDING,
+    PHOTO_REQUESTED,
+    REJECTED,
+    RETURNED,
+    CaseRepository,
+    SubmissionReceipt,
+)
 from euroid_forensics.ui.image_view import ImageView
 from euroid_forensics.ui.ktp_admin import CaseReviewDialog
 from euroid_forensics.ui.ocr_progress import OcrProgress
@@ -145,14 +153,14 @@ class KtpIntakeDialog(QDialog):
         page = QWidget()
         form = QFormLayout(page)
         self.country = QComboBox()
-        self.country.addItems(["Select country", "Indonesia"])
+        self.country.addItems(["Select country", KTP_PROFILE.country_label])
         self.document = QComboBox()
         self.document.addItem("Select document")
         self.document.setEnabled(False)
         self.country.currentIndexChanged.connect(self._update_documents)
         form.addRow("Country", self.country)
         form.addRow("Document", self.document)
-        form.addRow("Profile", _label(PROFILE_REVISION))
+        form.addRow("Profile", _label(KTP_PROFILE.revision))
         form.addRow(_button("Open a case returned for correction…", self._find_returned))
         return page
 
@@ -160,7 +168,7 @@ class KtpIntakeDialog(QDialog):
         self.document.clear()
         self.document.addItem("Select document")
         if index:
-            self.document.addItem("KTP-el WNI · Physical national identity card")
+            self.document.addItem(KTP_PROFILE.document_label)
         self.document.setEnabled(bool(index))
 
     def _preview_panel(self):
@@ -298,6 +306,25 @@ class KtpIntakeDialog(QDialog):
         page = QWidget()
         box = QVBoxLayout(page)
         box.addWidget(_label("Latest 100 submissions · choose a row to review the form and photo"))
+        self._queue_rows = ()
+        self._queue_loaded = False
+        self.queue_summary = _label("Queue not loaded.")
+        self.queue_summary.setAccessibleName("Recent submission counts")
+        self.queue_summary.setObjectName("notice")
+        box.addWidget(self.queue_summary)
+        filters = QHBoxLayout()
+        self.queue_status = QComboBox()
+        self.queue_status.setAccessibleName("Filter cases by workflow status")
+        self.queue_status.addItem("All statuses", None)
+        for status in (PENDING, RETURNED, PHOTO_REQUESTED, APPROVED, REJECTED):
+            self.queue_status.addItem(status, status)
+        filters.addWidget(self.queue_status)
+        self.queue_search = QLineEdit()
+        self.queue_search.setAccessibleName("Search by case ID")
+        self.queue_search.setPlaceholderText("Search case ID")
+        self.queue_search.setClearButtonEnabled(True)
+        filters.addWidget(self.queue_search, 1)
+        box.addLayout(filters)
         self.queue_note = _label()
         box.addWidget(self.queue_note)
         self.queue = QTableWidget(0, 4)
@@ -312,6 +339,8 @@ class KtpIntakeDialog(QDialog):
             _button("Open selected case", lambda: self._open_review(self.queue.currentRow()))
         )
         box.addWidget(_button("Refresh queue", self._refresh))
+        self.queue_status.currentIndexChanged.connect(self._filter_queue)
+        self.queue_search.textChanged.connect(self._filter_queue)
         return page
 
     def _values(self):
@@ -360,7 +389,7 @@ class KtpIntakeDialog(QDialog):
                 if self.extraction is None or self.scan_sha != self.attachment[1]:
                     self._show_step(1)
                     raise ValueError("Run OCR on the current photo first.")
-                form = validate_fields(*self._values())
+                form = KTP_PROFILE.validate_fields(*self._values())
             if step == 3 and not self.confirm_fields.isChecked():
                 raise ValueError("Confirm that you reviewed the fields before submitting.")
         except FieldError as exc:
@@ -535,7 +564,7 @@ class KtpIntakeDialog(QDialog):
     def _submit(self, values, states, data, sha, cancel):
         if self.extraction is None or sha != self.scan_sha:
             raise ValueError("Run OCR on the current photo before submitting.")
-        form = validate_fields(values, states)
+        form = KTP_PROFILE.validate_fields(values, states)
         # Compare against the immutable pre-review extraction, never use form data to OCR.
         checks = self.extraction.get("fields", {})
         readings, evidence = {}, {}
@@ -600,8 +629,8 @@ class KtpIntakeDialog(QDialog):
             )
         else:
             self._clear_photo()
-            if receipt.ocr.get("note") or any(
-                row.get("status") == UNCERTAIN for row in checks.values()
+            if (not checks and receipt.ocr.get("note")) or any(
+                row.get("status") in (UNCERTAIN, MISMATCH) for row in checks.values()
             ):
                 text.append("The admin will review fields OCR could not verify.")
         self.receipt.setText("\n\n".join(text))
@@ -627,6 +656,8 @@ class KtpIntakeDialog(QDialog):
             case = self.repository.load_review(case_id)
         except (sqlite3.Error, OSError) as exc:
             raise ValueError("Could not open the returned case. Try again.") from exc
+        if DOCUMENT_PROFILES.require(case.profile, case.profile_revision) is not KTP_PROFILE:
+            raise ValueError("This case does not belong to the KTP intake workspace.")
         if case.status != RETURNED:
             raise ValueError("This case is not awaiting correction.")
         photo = None
@@ -682,14 +713,42 @@ class KtpIntakeDialog(QDialog):
         try:
             rows = self.repository.list_cases()
         except (sqlite3.Error, OSError, ValueError):
+            self._queue_loaded = False
+            self._queue_rows = ()
             self.queue.setRowCount(0)
+            self.queue_summary.setText("Queue counts unavailable.")
             self.queue_note.setText("Could not load the queue. Try refreshing.")
             return
+        self._queue_rows = tuple(rows)
+        self._queue_loaded = True
+        counts = queue_counts(rows)
+        self.queue_summary.setText(
+            f"Recent submissions: {len(rows)} (latest 100 only)\n"
+            f"Pending: {counts.get(PENDING, 0)} | Correction: {counts.get(RETURNED, 0)} | "
+            f"New photo: {counts.get(PHOTO_REQUESTED, 0)} | "
+            f"Approved: {counts.get(APPROVED, 0)} | Rejected: {counts.get(REJECTED, 0)}"
+        )
+        self._filter_queue()
+
+    def _filter_queue(self, *_):
+        if not self._queue_loaded:
+            return
+        rows = filter_queue(
+            self._queue_rows,
+            status=self.queue_status.currentData(),
+            case_query=self.queue_search.text(),
+        )
+        self.queue.clearSelection()
+        self.queue.setCurrentCell(-1, -1)
         self.queue.setRowCount(len(rows))
         for index, row in enumerate(rows):
             for column, value in enumerate(row):
                 self.queue.setItem(index, column, QTableWidgetItem(value))
-        self.queue_note.setText("" if rows else "No submitted cases.")
+        self.queue_note.setText(
+            f"Showing {len(rows)} of {len(self._queue_rows)} recent cases."
+            if self._queue_rows
+            else "No submitted cases."
+        )
 
     def _open_review(self, row, _column=0):
         if row < 0:
