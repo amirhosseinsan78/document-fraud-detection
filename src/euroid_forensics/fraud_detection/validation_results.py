@@ -51,8 +51,62 @@ def metric_cells(metric, totals=None):
     return f"{auc:.3f}", f"{accuracy:.1%}", false, missed
 
 
+def parse_joint_coverage(report):
+    require(report.get("analysis_version") == 1)
+    parts = report.get("partitions")
+    names = ("train", "validation", "retained", "excluded")
+    require(isinstance(parts, dict) and set(parts) == set(names))
+    coverage, rows = [], []
+    ready = True
+    for name in names:
+        part = parts[name]
+        require(isinstance(part, dict))
+        n, paired = count(part.get("attempted")), count(part.get("paired"))
+        require(0 < n and paired <= n)
+        engines = part.get("engines")
+        require(isinstance(engines, dict) and set(engines) == {"DiffNet", "TruFor"})
+        for engine in ("DiffNet", "TruFor"):
+            record = engines[engine]
+            require(
+                isinstance(record, dict)
+                and set(record) == {"valid", "missing", "invalid", "unscored"}
+            )
+            values = {k: count(v) for k, v in record.items()}
+            require(sum(values.values()) == n and paired <= values["valid"])
+            rows.append(
+                (
+                    name.title(),
+                    engine,
+                    str(n),
+                    str(values["valid"]),
+                    str(values["missing"]),
+                    str(values["invalid"]),
+                    str(values["unscored"]),
+                )
+            )
+        require(paired >= max(0, sum(engines[e]["valid"] for e in engines) - n))
+        coverage.append(f"{name.title()}: {paired}/{n} paired AI results.")
+        if name != "excluded":
+            ready = ready and paired == n
+    require(report.get("ai_cache_complete") is ready)
+    return {
+        "note": "FantasyID research only | AI cache coverage. "
+        + (
+            "AI cache complete; joint evaluation not yet performed."
+            if ready
+            else "Incomplete AI cache; joint evaluation blocked."
+        ),
+        "coverage": coverage,
+        "rows": rows,
+        "headers": ["Partition", "Engine", "Samples", "Valid", "Missing", "Invalid", "Unscored"],
+        "limitation": "Cache coverage only; not accuracy. Classical coverage not evaluated. Retained samples previously inspected; new independent test needed.",
+    }
+
+
 def parse_report(report):
     require(isinstance(report, dict) and report.get("scope") == SCOPE)
+    if report.get("kind") == "joint_cache_coverage":
+        return parse_joint_coverage(report)
     version = count(report.get("analysis_version"))
     require(version > 0)
     parts = report.get("partitions")

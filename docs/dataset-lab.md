@@ -95,3 +95,14 @@ and previously displayed data is cleared. Imported reports are not independently
 authenticated; the viewer does not install a model, configure a risk profile,
 or change a case decision. Individual predictions and identity images are not
 part of this report viewer.
+
+### Joint research cache coverage
+
+The joint_coverage CLI audits existing DiffNet and TruFor research cache records
+against the reviewed manifests, source hashes, labels, split and checkpoint
+metadata. It exports aggregate coverage only, distinguishing missing, invalid
+and unscored records. Complete paired AI coverage is a prerequisite for further
+joint research, not a performance result or proof of independent validation.
+Open its JSON in Validation Results to inspect coverage. Existing cache files
+are not changed; no model scores, thresholds or operational profile are exported.
+Previously inspected retained data cannot establish a new independent test.

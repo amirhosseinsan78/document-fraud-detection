@@ -32,22 +32,21 @@ class ValidationResults(QWidget):
         actions.addWidget(self.open_button)
         actions.addStretch()
         layout.addLayout(actions)
-        self.summary = QLabel("Select a classical validation JSON report.")
+        self.summary = QLabel("Select a validation or cache coverage JSON report.")
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
         self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(
-            [
-                "Format",
-                "Method",
-                "Test N",
-                "ROC-AUC",
-                "Balanced accuracy",
-                "False alerts",
-                "Missed alterations",
-            ]
-        )
+        self.default_headers = [
+            "Format",
+            "Method",
+            "Test N",
+            "ROC-AUC",
+            "Balanced accuracy",
+            "False alerts",
+            "Missed alterations",
+        ]
+        self.table.setHorizontalHeaderLabels(self.default_headers)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
@@ -59,11 +58,10 @@ class ValidationResults(QWidget):
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status)
-        limitation = QLabel(
-            "ROC-AUC measures ranking, not authenticity. Incomplete samples are excluded from accuracy; unrecorded metrics are not zero. FantasyID findings do not validate KTP-el."
-        )
-        limitation.setWordWrap(True)
-        layout.addWidget(limitation)
+        self.default_limitation = "ROC-AUC measures ranking, not authenticity. Incomplete samples are excluded from accuracy; unrecorded metrics are not zero. FantasyID findings do not validate KTP-el."
+        self.limitation = QLabel(self.default_limitation)
+        self.limitation.setWordWrap(True)
+        layout.addWidget(self.limitation)
 
     def choose_report(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -74,6 +72,8 @@ class ValidationResults(QWidget):
 
     def open_report(self, path):
         self.table.setRowCount(0)
+        self.table.setHorizontalHeaderLabels(self.default_headers)
+        self.limitation.setText(self.default_limitation)
         self.summary.setText("No valid report loaded.")
         try:
             data = load_report(path)
@@ -83,6 +83,8 @@ class ValidationResults(QWidget):
             )
             return False
         self.summary.setText(data["note"] + "\n" + "\n".join(data["coverage"]))
+        self.table.setHorizontalHeaderLabels(data.get("headers", self.default_headers))
+        self.limitation.setText(data.get("limitation", self.default_limitation))
         self.table.setRowCount(len(data["rows"]))
         for row, values in enumerate(data["rows"]):
             for col, value in enumerate(values):
