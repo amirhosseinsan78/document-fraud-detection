@@ -180,6 +180,13 @@ def test_control_file_does_not_hide_unrelated_permission_error(tmp_path, monkeyp
     ("stdout", "stderr", "expected"),
     [
         ("", "CUDA out of memory. Private local path", "GPU memory allocation failed"),
+        (
+            "Traceback (most recent call last)\nRuntimeError: CUDA error: synthetic",
+            "",
+            "CUDA backend execution failed",
+        ),
+        ("", "RuntimeError: CUBLAS_STATUS_EXECUTION_FAILED", "CUDA backend execution failed"),
+        ("", "OSError: The paging file is too small", "host memory allocation failed"),
         ("Traceback (most recent call last)", "", "upstream exception"),
         ("", "", "expected output archive"),
     ],

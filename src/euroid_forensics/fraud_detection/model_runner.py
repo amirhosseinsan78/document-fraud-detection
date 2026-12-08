@@ -210,6 +210,14 @@ def _trufor(python, root, weights, source, out, shape, *, control=None):
             raise ValueError(
                 "TruFor inference did not produce output: GPU memory allocation failed."
             )
+        if re.search(r"CUDA error|CUBLAS_STATUS_|CUDNN_STATUS_|CUDA driver error", log, re.I):
+            raise ValueError(
+                "TruFor inference did not produce output: CUDA backend execution failed."
+            )
+        if re.search(r"paging file|not enough memory|cannot allocate memory", log, re.I):
+            raise ValueError(
+                "TruFor inference did not produce output: host memory allocation failed."
+            )
         if re.search(r"Traceback \(most recent call last\)", log):
             raise ValueError("TruFor inference did not produce output: upstream exception.")
         raise ValueError("TruFor inference did not produce the expected output archive.")
