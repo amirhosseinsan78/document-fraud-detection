@@ -104,3 +104,26 @@ Visualization cache: the latest maps are saved atomically with each model summar
 ## Descriptive tamper signal scale
 
 The admin view displays each valid source-bound model image score multiplied by 100 and the strongest available score (maximum, not a fusion or probability), alongside model coverage. Missing, failed, invalid or mismatched results do not count as zero. This is a descriptive experimental display, not a calibrated fraud risk or a threshold-based verdict. Operational risk categories require independent authorized KTP validation, calibration, error-rate measurement and a documented human-review policy. Opacity only applies to the overlay view; independent localization and reliability maps are not modified by the slider.
+
+
+## Classical Image Forensics (experimental v1)
+
+The **Image Forensics** tab runs six descriptive measurements in a worker on the
+revision-bound original photo. Results are saved locally and restored when reopened.
+**Run all checks** includes the classical stage before the AI models. No result is a
+validated detection probability and overlapping signals are not fused into a risk score.
+
+- JPEG compression: current quantization-table summary.
+- Double JPEG: approximate decoded aligned DCT histogram occupancy; not a validated detector.
+- ELA: diagnostic recompression residual summary; no localization map in v1.
+- Noise: local high-pass residual statistics; not a camera fingerprint.
+- Copy-move: nonlocal SIFT descriptor matches and translation clusters; not a verified duplicated region.
+- Resampling: directional residual spectrum observations; not a validated detector.
+
+The JPEG-specific checks are not applicable to PNG in v1. Native center samples and bounded
+processing are labelled where used. File checks also measures detail, brightness and contrast
+inside a candidate card outline, separately from whole-photo metrics. A missing candidate
+leaves that measurement unavailable. Neither an outline nor these measurements verify authenticity.
+Validation on independently labelled data, visualization maps, and calibrated thresholds remain
+future work. Background patterns, benign processing, and repetitive card printing can influence
+multiple measurements.

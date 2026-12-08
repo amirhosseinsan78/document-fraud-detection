@@ -79,6 +79,7 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
         "OCR Comparison",
         "Document Consistency",
         "File checks",
+        "Image Forensics",
         "AI model results",
         "Visual validation",
         "Evidence Overview",
@@ -838,7 +839,7 @@ def test_dashboard_review_summary_and_navigation(qtbot, saved_case):
     dialog.show()
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.card.asset is not None)
     dialog.tabs.setCurrentWidget(dialog.evidence_tab)
-    assert "Local sections: 6" in dialog.review_summary.text()
+    assert "Local sections: 7" in dialog.review_summary.text()
     assert "not an authenticity rating" in dialog.review_summary.text()
     assert dialog.review_next.isEnabled()
     dialog.review_next.click()
@@ -1053,7 +1054,7 @@ def test_run_all_checks_in_order_and_preserve_decision(qtbot, saved_case, monkey
     qtbot.addWidget(dialog)
     dialog.show()
     qtbot.waitUntil(lambda: dialog.worker is None and dialog._evidence_ready)
-    for method in ("_run_ocr", "_inspect_file", "_run_models", "_run_visual"):
+    for method in ("_run_ocr", "_inspect_file", "_run_classical", "_run_models", "_run_visual"):
         original = getattr(dialog, method)
 
         def track(*args, original=original, method=method, **kwargs):
@@ -1067,14 +1068,15 @@ def test_run_all_checks_in_order_and_preserve_decision(qtbot, saved_case, monkey
     assert not dialog.run_all_button.isEnabled()
     assert not dialog.save.isEnabled()
     qtbot.waitUntil(lambda: not dialog._batch_active and dialog.worker is None, timeout=20000)
-    assert stages == ["_run_ocr", "_inspect_file", "_run_models", "_run_visual"]
-    assert dialog.batch_progress.value() == 4
+    assert stages == ["_run_ocr", "_inspect_file", "_run_classical", "_run_models", "_run_visual"]
+    assert dialog.batch_progress.value() == 5
     assert "All available checks attempted" in dialog.batch_status.text()
     assert "not configured" in dialog.batch_status.text()
     assert dialog.tabs.currentWidget() is dialog.evidence_tab
     saved = repo.load_review("legacy-case")
     assert saved.admin_ocr is not None
-    assert set(saved.forensics) >= {"file", "models", "visual"}
+    assert set(saved.forensics) >= {"file", "models", "visual", "classical"}
+    assert len(saved.forensics["classical"]["results"]) == 6
     assert saved.status == "Pending review"
     assert saved.decided_at is None
     assert dialog.run_all_button.isEnabled()
@@ -1095,14 +1097,14 @@ def test_batch_failure_continues_and_stop_prevents_later_stages(qtbot, saved_cas
     dialog._run_all_checks()
     qtbot.waitUntil(lambda: not dialog._batch_active, timeout=20000)
     assert "Synthetic OCR failure" in dialog.batch_status.text()
-    assert dialog.batch_progress.value() == 4
+    assert dialog.batch_progress.value() == 5
     assert "visual" in repo.load_review("legacy-case").forensics
     assert tab_mark(dialog, dialog.ocr_tab) == "Needs review"
     dialog._run_all_checks()
     dialog._stop_all_checks()
     qtbot.waitUntil(lambda: not dialog._batch_active, timeout=20000)
     assert dialog.batch_progress.value() == 1
-    assert "Stopped after 1 of 4 stages" in dialog.batch_status.text()
+    assert "Stopped after 1 of 5 stages" in dialog.batch_status.text()
     assert dialog.run_all_button.isEnabled()
 
 

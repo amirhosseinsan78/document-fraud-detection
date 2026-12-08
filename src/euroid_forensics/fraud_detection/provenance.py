@@ -4,6 +4,7 @@ import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from euroid_forensics.fraud_detection.classical import card_region_quality
 from euroid_forensics.fraud_detection.signed_provenance import (
     BINDING_MISMATCH_EVIDENCE,
     C2PA_CHECK,
@@ -20,7 +21,7 @@ from euroid_forensics.image_processing.loading import (
 from euroid_forensics.image_processing.metadata import metadata_checks
 from euroid_forensics.image_processing.quality import assess_quality
 
-FILE_CHECK_VERSION = 6
+FILE_CHECK_VERSION = 7
 PHOTO_QUALITY_RETAKE = "Consider retake"
 FILE_REVIEW_ORDER = (
     "Integrity blocked",
@@ -119,6 +120,7 @@ def inspect_file(
     else:
         if asset is not None and asset.sha256 == digest:
             checks.extend(_photo_quality_checks(asset))
+            checks.append(card_region_quality(asset))
         signature = validate_signed_provenance(data, mime_type)
         checks.append((C2PA_CHECK, signature.status, signature.evidence))
         if signature.binding_mismatch:

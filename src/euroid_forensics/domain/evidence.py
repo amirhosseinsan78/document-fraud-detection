@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from euroid_forensics.document_validation.visual import describe_geometry
 from euroid_forensics.domain.ktp_intake import FIELDS
+from euroid_forensics.fraud_detection.classical import validated_rows
 from euroid_forensics.fraud_detection.provenance import FILE_CHECK_VERSION, summarize_file_checks
 from euroid_forensics.fraud_detection.score_summary import summarize_scores
 from euroid_forensics.ocr.ktp import FORMAT_MATCH, MATCH, MISMATCH, OCR_ONLY
@@ -44,6 +45,8 @@ def aggregate_evidence(
     file_report=None,
     models=(),
     visual_report=None,
+    classical_report=None,
+    include_classical=False,
     image_width=None,
     image_height=None,
 ):
@@ -113,6 +116,29 @@ def aggregate_evidence(
             "Whole-photo measurements; not a guarantee of readable card details.",
         )
     )
+    if include_classical:
+        card = next((r for r in checks if r[0] == "Card region quality"), None)
+        rows.append(
+            EvidenceRow(
+                "Card region quality",
+                "File checks",
+                card[1] if usable and card else "Not assessed",
+                card[2] if usable and card else "Run current file checks.",
+                "Candidate outline only; not a verified card boundary.",
+            )
+        )
+        results = validated_rows(classical_report, source_sha256 if usable else None)
+        rows.append(
+            EvidenceRow(
+                "Classical image analysis",
+                "Image Forensics",
+                "Descriptive only" if results else "Not available",
+                f"{sum(r['status'] == 'Descriptive only' for r in results)}/6 descriptive measurements; inspect individual results."
+                if results
+                else "Run classical image analysis.",
+                "Uncalibrated, overlapping signals; no independent fraud verdict.",
+            )
+        )
     fields = (
         ocr.get("fields", {})
         if usable and isinstance(ocr, dict) and ocr_binding != "Source mismatch"
