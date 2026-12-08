@@ -6,8 +6,8 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from functools import partial
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QFontMetrics, QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -105,6 +105,56 @@ MODEL_RISK_MARKS = {
     "High": ReviewMark.RISK,
     "Critical": ReviewMark.RISK,
 }
+
+
+class EvidenceTable(QTableWidget):
+    """Compact wrapped rows measured against the actual available column widths."""
+
+    def __init__(self):
+        super().__init__(0, 5)
+        self._reflow_timer = QTimer(self)
+        self._reflow_timer.setSingleShot(True)
+        self._reflow_timer.timeout.connect(self.reflow)
+        self.viewport().installEventFilter(self)
+        self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        self.horizontalHeader().setMinimumSectionSize(0)
+        self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        self.verticalHeader().setMinimumSectionSize(0)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.schedule_reflow()
+
+    def eventFilter(self, watched, event):
+        if watched is self.viewport() and event.type() == QEvent.Type.Resize:
+            self.schedule_reflow()
+        return super().eventFilter(watched, event)
+
+    def schedule_reflow(self, *_):
+        self._reflow_timer.start(0)
+
+    def reflow(self):
+        width = max(740, self.viewport().width())
+        weights = (0.13, 0.16, 0.18, 0.25, 0.28)
+        widths = [round(width * weight) for weight in weights[:-1]]
+        widths.append(width - sum(widths))
+        for column, size in enumerate(widths):
+            self.setColumnWidth(column, size)
+        for row in range(self.rowCount()):
+            height = 32
+            for column, size in enumerate(widths):
+                item = self.item(row, column)
+                if item is None:
+                    continue
+                metrics = QFontMetrics(item.font().resolve(self.font()))
+                available = max(24, size - 16 - (24 if not item.icon().isNull() else 0))
+                text_height = metrics.boundingRect(
+                    QRect(0, 0, available, 10000),
+                    int(Qt.TextFlag.TextWordWrap),
+                    item.text(),
+                ).height()
+                height = max(height, text_height + 12)
+            self.setRowHeight(row, height)
 
 
 class CaseReviewDialog(QDialog):
@@ -410,7 +460,7 @@ class CaseReviewDialog(QDialog):
         self.batch_progress.setFormat("%v / %m stages")
         self.batch_progress.hide()
         overview_layout.addWidget(self.batch_progress)
-        self.evidence_table = QTableWidget(0, 5)
+        self.evidence_table = EvidenceTable()
         self.evidence_table.setAccessibleName("Case evidence overview")
         self.evidence_table.setHorizontalHeaderLabels(
             ["Layer", "Source", "Status", "Observation", "Limitation / next step"]
@@ -421,18 +471,11 @@ class CaseReviewDialog(QDialog):
         self.evidence_table.setAlternatingRowColors(True)
         self.evidence_table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.evidence_table.verticalHeader().hide()
-        evidence_header = self.evidence_table.horizontalHeader()
-        for column in (0, 1, 2):
-            evidence_header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        for column in (3, 4):
-            evidence_header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
-        evidence_header.sectionResized.connect(
-            lambda *_: self.evidence_table.resizeRowsToContents()
-        )
+        self.evidence_table.setObjectName("evidenceTable")
+        self.evidence_table.setIconSize(QSize(16, 16))
         self.evidence_table.cellDoubleClicked.connect(self._open_evidence_source)
         overview_layout.addWidget(self.evidence_table, 1)
         self.evidence_tab = scrollable_workspace(overview)
-        self.tabs.addTab(self.evidence_tab, "Evidence Overview")
         visual_page = QWidget()
         visual_layout = CompactPageLayout(visual_page)
         visual_layout.setContentsMargins(6, 6, 6, 6)
@@ -492,9 +535,11 @@ class CaseReviewDialog(QDialog):
         visual_layout.addWidget(self.visual_view)
         self.visual_tab = scrollable_workspace(visual_page)
         self.tabs.addTab(self.visual_tab, "Visual validation")
+        self.tabs.addTab(self.evidence_tab, "Evidence Overview")
         for index in range(self.tabs.count()):
             self._set_tab_mark(self.tabs.widget(index), ReviewMark.INFO)
         self.tabs.currentChanged.connect(self._resize_table_rows)
+        self.tabs.currentChanged.connect(self.evidence_table.schedule_reflow)
         self.result_source = QComboBox()
         self.result_source.setAccessibleName("OCR result source")
         self.result_source.setSizeAdjustPolicy(
@@ -729,7 +774,8 @@ class CaseReviewDialog(QDialog):
                     )
                     mark_item(self.evidence_table, item, mark)
                 self.evidence_table.setItem(row, col, item)
-        self.evidence_table.resizeRowsToContents()
+        self.evidence_table.reflow()
+        self.evidence_table.schedule_reflow()
         sources = [tab for tab in self._tab_marks if tab is not self.evidence_tab]
         marks = [self._tab_marks[tab] for tab in sources]
         highest = max(marks)

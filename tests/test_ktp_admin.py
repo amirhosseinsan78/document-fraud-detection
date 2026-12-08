@@ -80,8 +80,8 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
         "Document Consistency",
         "File checks",
         "AI model results",
-        "Evidence Overview",
         "Visual validation",
+        "Evidence Overview",
     ]
     assert all(not dialog.tabs.tabIcon(i).isNull() for i in range(dialog.tabs.count()))
     assert tab_mark(dialog, dialog.preview_tab) == "Local check passed"
@@ -1104,3 +1104,31 @@ def test_batch_failure_continues_and_stop_prevents_later_stages(qtbot, saved_cas
     assert dialog.batch_progress.value() == 1
     assert "Stopped after 1 of 4 stages" in dialog.batch_status.text()
     assert dialog.run_all_button.isEnabled()
+
+
+def test_evidence_last_and_compact_rows(qtbot, saved_case):
+    repo, _, _ = saved_case
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog._evidence_ready)
+    assert dialog.tabs.indexOf(dialog.evidence_tab) == dialog.tabs.count() - 1
+    dialog.tabs.setCurrentWidget(dialog.evidence_tab)
+    table = dialog.evidence_table
+    for width, height in ((1100, 760), (1450, 900), (980, 680)):
+        dialog.resize(width, height)
+        qtbot.waitUntil(
+            lambda: abs(sum(table.columnWidth(i) for i in range(5)) - table.viewport().width()) <= 2
+        )
+        assert table.horizontalScrollBar().maximum() <= 2
+        assert table.rowHeight(0) < 90
+        assert table.rowHeight(1) < 90
+        assert table.item(0, 4).toolTip() == table.item(0, 4).text()
+    dialog.resize(500, 380)
+    qtbot.wait(30)
+    assert (
+        table.horizontalScrollBar().maximum() > 0
+        or dialog.evidence_tab.horizontalScrollBar().maximum() > 0
+        or table.viewport().width() >= 740
+    )
+    assert table.item(0, 4).text()

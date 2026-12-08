@@ -71,6 +71,7 @@ def apply_theme(app: QApplication, dark: bool) -> None:
             border-color: #4c9ee7; image: url("{check_icon}"); }}
         QCheckBox#intakeConfirm::indicator:disabled {{ border-color: {border}; }}
         QTableWidget#intakeReviewTable::item {{ padding: 2px 6px; }}
+        QTableWidget#evidenceTable::item {{ padding: 3px 6px; }}
 
         QTabWidget::pane {{ border: 1px solid {border}; background: {surface}; }}
         QTabBar::tab {{ padding: 10px 16px; background: {field}; color: {muted}; }}
