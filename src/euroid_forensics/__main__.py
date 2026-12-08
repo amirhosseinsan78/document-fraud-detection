@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from euroid_forensics.ui.main_window import MainWindow
@@ -20,6 +21,7 @@ def main() -> int:
     app.setApplicationName("EuroID Forensics")
     app.setOrganizationName("EuroID Forensics")
     app.setStyle("Fusion")
+    app.setWindowIcon(QIcon(str(Path(__file__).parent / "assets" / "app-icon.ico")))
     window = MainWindow(args.db, args.theme)
     window.show()
     if args.demo:

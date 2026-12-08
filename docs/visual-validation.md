@@ -1,0 +1,7 @@
+# Visual validation V1
+
+In the KTP-el admin review, open Visual validation and run visual geometry checks. The worker reuses the existing acquisition-quality boundary detector on the verified, full decoded photo. It does not require GPU or external services. The outline is only a possible card-like object, not a verified card boundary. Select Inspect outline on original photo to see the dashed overlay in Document Preview. No pixels or source bytes are modified.
+
+The versioned report contains image dimensions, source SHA-256, timestamp and candidate coordinates only. It is saved using the existing revision-bound forensic storage. On reopening, the source, version, dimensions and convex in-frame polygon are checked before drawing. An absent or invalid outline does not mean fraud. The Evidence Overview links to this tab; no risk score, approval or rejection is derived.
+
+This is an acquisition and inspection aid, not a validated KTP layout classifier. The existing document template registry has no official profiles installed. Template comparison requires independently verified, authorized references for each applicable card version and a validation protocol. A single RGB photo cannot establish physical security features or legal issuance. The tests exercise synthetic geometric shapes, missing and invalid evidence, persistence and UI navigation; no accuracy claim on real KTP photos is made.

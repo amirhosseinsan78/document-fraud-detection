@@ -19,19 +19,22 @@ class ImageView(QGraphicsView):
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-        self.setMinimumSize(300, 300)
+        self.setMinimumSize(120, 120)
         self.setAccessibleName("Image viewer: drag to pan; wheel to zoom")
         self.asset = None
         self.region = None
         self.selecting = False
         self._start = None
+        self._pixmap = None
         self._selection = None
         self._boundary = None
         self._fit = True
+        self._fit_width = False
         self.show_empty()
 
     def show_empty(self):
         self.scene().clear()
+        self._pixmap = None
         self._selection = self._boundary = None
         self.asset = self.region = None
         text = self.scene().addText(
@@ -42,13 +45,14 @@ class ImageView(QGraphicsView):
         text.setPos(40, 140)
         self.resetTransform()
 
-    def set_asset(self, asset: ImageAsset):
-        self.scene().clear()
-        self._selection = self._boundary = None
-        self.region = None
-        self.asset = asset
-        # QPixmap takes its own pixel storage. Keep the asset alive while the
-        # QImage borrows its contiguous BGR buffer; no RGB conversion/copy needed.
+    def set_asset(self, asset: ImageAsset, *, preserve_view=False):
+        preserve = (
+            preserve_view
+            and self.asset is not None
+            and self.asset.sha256 == asset.sha256
+            and self.asset.width == asset.width
+            and self.asset.height == asset.height
+        )
         image = QImage(
             asset.bgr.data,
             asset.width,
@@ -56,18 +60,47 @@ class ImageView(QGraphicsView):
             asset.bgr.strides[0],
             QImage.Format.Format_BGR888,
         )
-        self.scene().addPixmap(QPixmap.fromImage(image))
+        pixmap = QPixmap.fromImage(image)
+        if preserve and self._pixmap is not None:
+            self.asset = asset
+            self._pixmap.setPixmap(pixmap)
+            return
+        self.scene().clear()
+        self._selection = self._boundary = None
+        self.region = None
+        self.asset = asset
+        self._pixmap = self.scene().addPixmap(pixmap)
         self.scene().setSceneRect(QRectF(0, 0, asset.width, asset.height))
         self.fit_image()
 
     def fit_image(self):
         self._fit = True
+        self._fit_width = False
         self.fitInView(self.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def fit_width(self):
+        if self.asset is None:
+            return
+        self._fit = False
+        self._fit_width = True
+        center = self.mapToScene(self.viewport().rect().center())
+        self.resetTransform()
+        scale = max(1, self.viewport().width() - 20) / self.asset.width
+        self.scale(scale, scale)
+        self.centerOn(center)
+
+    def actual_size(self):
+        if self.asset is None:
+            return
+        center = self.mapToScene(self.viewport().rect().center())
+        self._fit = self._fit_width = False
+        self.resetTransform()
+        self.centerOn(center)
 
     def zoom(self, factor: float):
         value = self.transform().m11() * factor
         if 0.03 <= value <= 12:
-            self._fit = False
+            self._fit = self._fit_width = False
             self.scale(factor, factor)
 
     def wheelEvent(self, event):
@@ -78,6 +111,8 @@ class ImageView(QGraphicsView):
         super().resizeEvent(event)
         if self._fit:
             self.fitInView(self.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        elif self._fit_width:
+            self.fit_width()
 
     def set_selection_mode(self, enabled: bool):
         self.selecting = enabled

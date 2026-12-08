@@ -20,7 +20,15 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-      - run: python -m pip install -e ".[dev]"
+      - run: python -m pip install -e ".[dev,ocr,calibration]"
+      - name: Prepare the pinned Indonesian OCR model
+        shell: pwsh
+        run: |
+          $models = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/tessdata"
+          $model = Join-Path $models.FullName 'ind.traineddata'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/65727574dfcd264acbb0c3e07860e4e9e9b22185/ind.traineddata' -OutFile $model
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $model).Hash -ne '69786901DA87AB8766C1EA7FBB10B28F2110C14DA3F6C8F2735DF131FBA95D88') { throw 'Unexpected OCR model checksum.' }
+          "EUROID_TESSDATA=$($models.FullName)" >> $env:GITHUB_ENV
       - run: python -m pip check
       - run: python -m ruff check src tests tools
       - run: python -m pytest -q

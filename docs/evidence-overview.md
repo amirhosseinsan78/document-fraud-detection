@@ -1,0 +1,9 @@
+# Evidence Overview
+
+The KTP-el case review includes an Evidence Overview tab that summarizes the current revision's local observations. It is a read-only projection of existing evidence, not a new risk classifier. The revision and upload SHA-256 are displayed. Double-click a supported row to inspect the underlying tab (and select the relevant AI engine).
+
+The snapshot must decode and match the stored image digest before OCR, local consistency or AI scores are included. File checks can still document a missing, corrupt or oversized image. The view refreshes after file checks, OCR source changes, saved administrator OCR, model completion, and visual geometry checks; saved evidence is restored through the existing revision-bound repository. Cancelling model analysis retains the previous results. Duplicate, incomplete or mismatched model scores do not produce a gap. OCR counts use known field names and never repeat the field values in this overview. Provisional consistency observations are not counted as confirmed matches.
+
+File checks, photo quality, OCR, consistency and AI responses retain their distinct limitations. No aggregate percentage, risk threshold, automatic decision or official verification is inferred. The separate AI Risk Engine retains its existing calibration requirements. Visual geometry is a candidate-only observation; template verification and authorized issuer verification remain unavailable.
+
+There is no new database schema, export of document data, or network service. The overview uses the existing local case reports; it is not an immutable investigation audit trail. The current UI and repository assume the existing single-admin workflow. Future work: formal evidence versions and history, document profile interfaces, and independently validated visual checks.

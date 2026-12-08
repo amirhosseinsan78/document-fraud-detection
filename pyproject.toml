@@ -14,6 +14,7 @@ classifiers = [
   "Programming Language :: Python :: 3",
 ]
 dependencies = [
+  "c2pa-python==0.39.1",
   "PySide6>=6.7,<6.13",
   "opencv-python-headless>=4.10,<5",
   "numpy>=2,<3",
@@ -24,9 +25,16 @@ dependencies = [
 euroid-forensics = "euroid_forensics.__main__:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "pytest-qt>=4.4,<5", "ruff>=0.6,<1"]
-ocr = ["pytesseract>=0.3.13,<0.4"]
+dev = ["cryptography>=44,<50", "pytest>=8,<10", "pytest-qt>=4.4,<5", "ruff>=0.6,<1"]
+ocr = ["tesserocr==2.13.0"]
 build = ["pyinstaller>=6.10,<7"]
+calibration = ["scikit-learn>=1.5,<2"]
+
+[tool.setuptools.package-data]
+euroid_forensics = [
+  "assets/*.svg", "assets/*.png", "assets/*.ico", "assets/c2pa/*.pem",
+  "assets/indonesia_regions/*.sqlite3", "assets/indonesia_regions/*.txt",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

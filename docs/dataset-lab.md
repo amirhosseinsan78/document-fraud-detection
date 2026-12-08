@@ -1,0 +1,47 @@
+# Dataset & Calibration Lab — public research pilot
+
+FantasyID (Idiap Research Institute, DOI 10.34777/c966-nn94) is available from https://zenodo.org/records/17063366. The public archive is FantasyID.tgz, published MD5 5a6e608762f640db026ac122b4400a72. Cite the authors and review the record's license and any included terms before use. FantasyID-val (record 17063494) is restricted and is not downloaded by this workflow.
+
+Keep archives, images, manifests and score outputs outside the repository. On the research workstation the download directory is D:/euroid-datasets/FantasyID. Do not extract an unverified or partial archive. Review archive member paths and reject unsafe paths, links and unexpected file sizes before extraction.
+
+Dataset Lab in the desktop header accepts an extracted directory, a reviewed CSV manifest, and a new output CSV. The manifest requires path,group,label. Paths are relative to the dataset root, groups must represent independent sources, and label 0 denotes an unaltered image while 1 denotes an altered image. The application does not infer ground truth from a filename or detector output. Confirm labels against publisher annotations. The initial pilot supports at most 200 images, one per independent group. Duplicate paths, groups and image bytes are rejected. A balanced pilot is useful for preliminary research but is not a deployment population estimate.
+
+The benchmark requires the optional calibration extra. From the project root, install it into the desktop app's Python environment with `uv pip install --python .venv/Scripts/python.exe -e ".[calibration]"` and restart the app. Dataset Lab checks for the dependency before starting or creating a results CSV.
+
+Both local engines run sequentially on the original file bytes with pause/resume and cancellation. The new CSV retains completed rows on cancellation, includes source/group digests and checkpoint digests, excludes filenames and image content, and never overwrites an existing file. The report shows scored and unscored counts for each engine. ROC-AUC measures ranking across scored samples and requires both classes and one checkpoint version. It does not give an authenticity percentage for an image.
+
+All rows are marked FantasyID research. They cannot be used directly as IDN/KTP-el WNI calibration records. No operational threshold or profile is installed. Cross-domain evaluation and an independent authorized KTP-specific dataset are necessary before any deployment risk claims. The tests use synthetic images and mocked model outputs; the actual archive and annotations must be verified separately before running the first real benchmark.
+
+## Verified extraction
+
+The public record metadata was checked through the Zenodo API: CC BY 4.0, published 2025-09-05, archive size 2,554,330,167 bytes. Once the download has completed and the final FantasyID.tgz exists, use the project interpreter from the repository root:
+
+    .\.venv\Scripts\python.exe -m euroid_forensics.fraud_detection.dataset_archive D:\euroid-datasets\FantasyID\FantasyID.tgz D:\euroid-datasets\FantasyID\extracted
+
+The utility verifies the pinned size and published MD5, calculates a local SHA-256, rejects unsafe archive members and extracts to a temporary directory before publishing a new extraction directory. It refuses to overwrite an existing extraction. A local inventory is printed; no labels are inferred. The 30 GB free-space guard is a conservative extraction limit, not the claimed actual extracted size.
+
+## Reproducible public pilot
+
+From the project root, run the following against the verified public extraction:
+
+    .\.venv\Scripts\python.exe -m euroid_forensics.fraud_detection.fantasyid_pilot D:\euroid-datasets\FantasyID\extracted\FantasyID D:\euroid-datasets\FantasyID\pilot-v1
+
+This creates separate train-manifest.csv and test-manifest.csv (50 altered and 50 unaltered images each), plus a two-row development smoke manifest. The public test/digital_3 subset is excluded because it includes source cards also in train; the retained test pool is checked for source-stem overlap with train. Each selected group contributes one image, SHA-256 duplicates are rejected, and the sample is reproducible using a recorded seed. Model-compatible JPEGs with standard EXIF orientation are used. Independence is approximated by the publisher's filename convention; this does not prove independence from the models' upstream training datasets. Report development and test performance separately, and do not use the two-image smoke run as accuracy evidence. Do not publish dataset images, manifests, or operational settings.
+
+In Dataset Lab choose the extracted/FantasyID directory, the respective manifest, and a new scores CSV. Run the development and held-out sets separately. The public pilot is not a KTP-el risk calibration dataset.
+
+## Benchmark reliability
+
+The two-image development smoke test initially returned only one valid score out of four expected engine outputs. Missing scores remain blank, not zero. The original five-minute per-model active-time limit is retained for ordinary case review, while supervised research benchmarking permits 1200 active seconds per model (pause time excluded). The CSV records engine status and wall-clock elapsed seconds, including timeout or numeric process exit failures when available, without upstream logs or images. This is a diagnostic change, not evidence of improved accuracy; rerun into a new CSV and verify both engines before launching the full 200-image pilot. An incomplete sample is not treated as a negative detection. No research-derived operational KTP-el thresholds are enabled.
+
+
+## Resumable Windows GPU batch
+
+For the 200-image public pilot, the optional Windows-only CLI can use a separately installed, CUDA-compatible TruFor runtime with the authorized local checkpoint configuration. Supply the extracted root, external pilot directory and runtime interpreter explicitly:
+
+    .\.venv\Scripts\python.exe tools/run_trufor_batch.py <dataset-root> <pilot-directory> <gpu-python.exe> --preflight
+    .\.venv\Scripts\python.exe tools/run_trufor_batch.py <dataset-root> <pilot-directory> <gpu-python.exe> --passes 3
+
+The runner keeps outputs and scratch files outside the repository, checks group and source separation, records runtime and checkpoint metadata, and acquires an exclusive batch lock. It writes each completed score atomically, preserves valid scores on restart, and retries failed samples in later passes (at most three passes per invocation). After eight consecutive failures it checks CUDA health and stops safely if the check fails. A STOP file in the output directory requests a stop between samples; remove it deliberately to resume. The runner requests prevention of automatic idle sleep while active. A machine shutdown or GPU failure can still interrupt processing. Missing outputs remain missing, and a run with unresolved samples is not a completed benchmark.
+
+The local pilot demonstrated two successful GPU smoke results, but full-resolution batch inference has also produced intermittent missing-output errors. Retry support does not establish the root cause or guarantee successful inference. CUDA-enabled DiffNet setup is still experimental. Do not treat either runtime's setup as proof of accuracy or apply public-pilot scores to operational KTP risk decisions.

@@ -1,11 +1,11 @@
 """Desktop acquisition and preliminary review workflow."""
 
 import sqlite3
+import sys
 from functools import partial
 from pathlib import Path
-from threading import Event
 
-from PySide6.QtCore import QStandardPaths, QThread, Signal
+from PySide6.QtCore import QProcess, QStandardPaths
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSplitter,
+    QStyle,
     QTabWidget,
     QTextBrowser,
     QVBoxLayout,
@@ -28,40 +29,17 @@ from PySide6.QtWidgets import (
 
 from euroid_forensics.domain.models import LIMITATIONS
 from euroid_forensics.image_processing.loading import load_image
-from euroid_forensics.services import AnalysisCancelled, analyze, check_cancelled
+from euroid_forensics.services import analyze, check_cancelled
+from euroid_forensics.storage.case_repository import CaseRepository
 from euroid_forensics.storage.repository import ReportRepository
 from euroid_forensics.synthetic import demo_assets
+from euroid_forensics.ui.dataset_lab import DatasetLab
 from euroid_forensics.ui.image_view import ImageView
+from euroid_forensics.ui.ktp_intake import KtpIntakeDialog
 from euroid_forensics.ui.report_view import report_html
+from euroid_forensics.ui.resizable import dialog_workspace, scrollable_workspace
 from euroid_forensics.ui.theme import apply_theme
-
-
-class Worker(QThread):
-    succeeded = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, job, parent=None):
-        super().__init__(parent)
-        self.cancel_event = Event()
-        self.job = job
-
-    def run(self):
-        try:
-            check_cancelled(self.cancel_event)
-            result = self.job(self.cancel_event)
-            check_cancelled(self.cancel_event)
-            self.succeeded.emit(result)
-        except AnalysisCancelled:
-            pass
-        except (ValueError, OSError) as exc:
-            # Avoid exposing local paths from OS errors.
-            self.failed.emit(
-                str(exc)
-                if isinstance(exc, ValueError)
-                else "Could not read the image. Check file access and try again."
-            )
-        except Exception:
-            self.failed.emit("Processing failed. Try a different image or a smaller file.")
+from euroid_forensics.ui.worker import Worker
 
 
 def load_job(path, cancel):
@@ -76,7 +54,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("EuroID Forensics · Preliminary Review")
         self.resize(1420, 920)
-        self.setMinimumSize(1050, 720)
+        self.setMinimumSize(480, 360)
         self.assets = {}
         self.report = None
         self.worker = None
@@ -94,7 +72,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(24, 20, 24, 12)
         layout.setSpacing(14)
-        self.setCentralWidget(central)
+        self.setCentralWidget(scrollable_workspace(central))
 
         header = QHBoxLayout()
         logo = QLabel("E / ID")
@@ -109,6 +87,9 @@ class MainWindow(QMainWindow):
         titles.addWidget(title)
         header.addLayout(titles)
         header.addStretch()
+        header.addWidget(self.button("KTP-el intake…", self.open_ktp_intake))
+        self.dataset_button = self.button("Dataset Lab", self.open_dataset_lab)
+        header.addWidget(self.dataset_button)
         header.addWidget(QLabel("Appearance"))
         self.theme = QComboBox()
         self.theme.setAccessibleName("Appearance")
@@ -118,6 +99,14 @@ class MainWindow(QMainWindow):
             lambda value: apply_theme(QApplication.instance(), value == "Dark")
         )
         header.addWidget(self.theme)
+        self.restart_button = self.button("Restart", self.restart_application, "Ctrl+Shift+R")
+        self.restart_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload)
+        )
+        self.restart_button.setToolTip(
+            "Restart the application and load the current installed code (Ctrl+Shift+R)"
+        )
+        header.addWidget(self.restart_button)
         layout.addLayout(header)
         notice = QLabel(
             "PRELIMINARY REVIEW ONLY  ·  Image quality observations do not "
@@ -260,6 +249,12 @@ class MainWindow(QMainWindow):
         ):
             control.setEnabled(not busy)
         self.progress.setVisible(busy)
+        self.restart_button.setEnabled(not busy and not self._close_pending)
+        self.dataset_button.setEnabled(not busy)
+
+    def open_dataset_lab(self):
+        if self.worker is None:
+            DatasetLab(self).exec()
 
     def choose_image(self, side):
         if self.worker:
@@ -418,8 +413,7 @@ class MainWindow(QMainWindow):
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("Saved results · Local snapshots")
-        dialog.resize(1000, 700)
-        layout = QVBoxLayout(dialog)
+        layout = dialog_workspace(dialog, 1000, 700)
         layout.addWidget(
             QLabel(
                 "Saved snapshots contain findings and hashes, not source images. "
@@ -452,6 +446,61 @@ class MainWindow(QMainWindow):
         if reports:
             entries.setCurrentRow(0)
         dialog.exec()
+
+    def open_ktp_intake(self):
+        path = self.repository.path
+        cases_path = path.with_suffix(".cases.sqlite3")
+        dialog = KtpIntakeDialog(CaseRepository(cases_path), self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def _launch_restart(self):
+        """Launch the same installation, database and current appearance without a shell."""
+        args = [] if getattr(sys, "frozen", False) else ["-m", "euroid_forensics"]
+        args.extend(
+            [
+                "--theme",
+                self.theme.currentText().lower(),
+                "--db",
+                str(self.repository.path.resolve()),
+            ]
+        )
+        started, _pid = QProcess.startDetached(sys.executable, args, str(Path.cwd()))
+        return started
+
+    def restart_application(self):
+        if (
+            self.worker is not None
+            or self._close_pending
+            or QApplication.activeModalWidget() is not None
+        ):
+            return
+        answer = QMessageBox.question(
+            self,
+            "Restart application",
+            "Restart and load the current installed code?\n\n"
+            "Saved cases and reports are retained. Unsaved work and the current workspace will be cleared.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.restart_button.setEnabled(False)
+        try:
+            started = self._launch_restart()
+        except (OSError, RuntimeError, ValueError):
+            started = False
+        if not started:
+            self.update_controls()
+            QMessageBox.warning(
+                self,
+                "Restart failed",
+                "The replacement application could not be launched. Your current workspace is still open.",
+            )
+            return
+        self.close()
 
     def closeEvent(self, event):
         if self.worker:
