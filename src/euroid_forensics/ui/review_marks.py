@@ -26,6 +26,7 @@ LABELS = {
 _COLORS = {
     ReviewMark.INFO: ("#596779", "#a4b3c6"),
     ReviewMark.PASS: ("#16794b", "#62d9a1"),
+    ReviewMark.COMPLETE: ("#32658d", "#80b8e5"),
     ReviewMark.REVIEW: ("#946200", "#f4cb75"),
     ReviewMark.RISK: ("#b42318", "#ff8888"),
 }
@@ -33,6 +34,7 @@ _COLORS = {
 _STROKES = {
     ReviewMark.INFO: ((5, 8, 11, 8),),
     ReviewMark.PASS: ((3, 8, 6, 11), (6, 11, 13, 4)),
+    ReviewMark.COMPLETE: ((8, 3, 8, 4), (8, 7, 8, 13)),
     ReviewMark.REVIEW: ((8, 3, 8, 9), (8, 12, 8, 13)),
     ReviewMark.RISK: ((4, 4, 12, 12), (12, 4, 4, 12)),
 }
@@ -55,7 +57,7 @@ def _icon(mark, dark):
 
 def status_icon(widget, mark):
     dark = widget.palette().base().color().lightness() < 128
-    return _icon(ReviewMark.PASS if mark == ReviewMark.COMPLETE else mark, dark)
+    return _icon(mark, dark)
 
 
 def mark_item(table, item, mark):

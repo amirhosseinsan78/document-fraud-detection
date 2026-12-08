@@ -205,7 +205,7 @@ class CaseReviewDialog(QDialog):
         self.case_header.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         box.addWidget(self.case_header)
         legend = QLabel(
-            "✓ Local check passed / completed (see limitations)  ·  × Risk or discrepancy  ·  ! Needs review  ·  "
+            "✓ Local check passed  ·  i Completed / limited  ·  × Risk or discrepancy  ·  ! Needs review  ·  "
             "- Informational or not checked"
         )
         legend.setWordWrap(True)
@@ -1539,7 +1539,7 @@ class CaseReviewDialog(QDialog):
         applicable = sum(r["status"] != "Not applicable" for r in rows)
         self._update_classical_map()
         self.classical_note.setText(
-            f"{count}/{applicable or 6} applicable measurements; {len(rows) - applicable} not applicable. No validated fraud score. "
+            f"{count}/{applicable or 6} applicable measurements; {len(rows) - applicable} not applicable. Manual review required; no validated fraud score. "
             + (
                 "Saved report."
                 if restored and rows
@@ -1548,12 +1548,8 @@ class CaseReviewDialog(QDialog):
         )
         self._set_tab_mark(
             self.classical_tab,
-            ReviewMark.COMPLETE
-            if applicable and count == applicable
-            else ReviewMark.REVIEW
-            if rows
-            else ReviewMark.INFO,
-            f"{count}/{applicable or 6} applicable measurements; no authenticity conclusion.",
+            ReviewMark.REVIEW if rows else ReviewMark.INFO,
+            f"{count}/{applicable or 6} applicable measurements; manual review required. No authenticity conclusion.",
         )
         self._refresh_evidence()
         if not restored:

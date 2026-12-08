@@ -1145,6 +1145,18 @@ def test_classical_diagnostic_map_restored(qtbot, saved_case):
     dialog.tabs.setCurrentWidget(dialog.classical_tab)
     dialog.classical_button.click()
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.classical_table.rowCount() == 6)
+    assert tab_mark(dialog, dialog.classical_tab) == "Needs review"
+    assert "Manual review required" in dialog.classical_note.text()
+    from euroid_forensics.ui.review_marks import ReviewMark, status_icon
+
+    assert (
+        status_icon(dialog, ReviewMark.COMPLETE).cacheKey()
+        != status_icon(dialog, ReviewMark.PASS).cacheKey()
+    )
+    assert any(
+        r.section == "Classical image analysis" and r.status == "Review findings"
+        for r in dialog._report_rows
+    )
     dialog.classical_table.setCurrentCell(2, 0)
     assert dialog.classical_map_button.isEnabled()
     assert dialog._current_classical_grid() is not None
