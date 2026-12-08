@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QTableWidget,
@@ -52,6 +53,7 @@ from euroid_forensics.fraud_detection.risk_engine import (
     assess_risk,
     stored_assessment,
 )
+from euroid_forensics.fraud_detection.score_summary import summarize_scores
 from euroid_forensics.image_processing.loading import decode_image, verify_image_container
 from euroid_forensics.ocr.ktp import (
     FORMAT_MATCH,
@@ -138,8 +140,8 @@ class CaseReviewDialog(QDialog):
         self.case_header.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         box.addWidget(self.case_header)
         legend = QLabel(
-            "✓ Local check passed  ·  × Risk or discrepancy  ·  ! Needs review  ·  "
-            "– Informational or not checked"
+            "✓ Local check passed / completed (see limitations)  ·  × Risk or discrepancy  ·  ! Needs review  ·  "
+            "- Informational or not checked"
         )
         legend.setWordWrap(True)
         box.addWidget(legend)
@@ -286,7 +288,7 @@ class CaseReviewDialog(QDialog):
         model_page = QWidget()
         model_layout = CompactPageLayout(model_page)
         model_layout.setContentsMargins(6, 6, 6, 6)
-        self.model_note = QLabel("AI models not run. No authenticity decision.")
+        self.model_note = QLabel("AI models have not run.")
         self.model_note.setWordWrap(True)
         model_layout.addWidget(self.model_note)
         model_actions = QHBoxLayout()
@@ -295,6 +297,14 @@ class CaseReviewDialog(QDialog):
         self.model_button.setAutoDefault(False)
         self.model_button.clicked.connect(self._check_models)
         model_actions.addWidget(self.model_button)
+        self.calibration_button = QPushButton("Check saved scores")
+        self.calibration_button.setAutoDefault(False)
+        self.calibration_button.setToolTip(
+            "Preview the active KTP-el calibration on both saved scores. "
+            "Requires two scores from this photo."
+        )
+        self.calibration_button.clicked.connect(self._check_calibration)
+        model_actions.addWidget(self.calibration_button)
         model_actions.addStretch()
         self.model_controls = QWidget()
         control_row = QHBoxLayout(self.model_controls)
@@ -318,9 +328,10 @@ class CaseReviewDialog(QDialog):
         self.model_progress.bar.setAccessibleName("AI analysis progress")
         self.model_progress.busy.setAccessibleName("AI analysis is running")
         model_layout.addWidget(self.model_progress)
-        self.model_table = QTableWidget(0, 3)
-        self.model_table.setHorizontalHeaderLabels(
-            ["Model", "Execution status", "Evidence / limitation"]
+        self.model_table = QTableWidget(0, 4)
+        self.model_table.setHorizontalHeaderLabels(["Model", "Execution", "Raw score", "Details"])
+        self.model_table.horizontalHeaderItem(2).setToolTip(
+            "Model response on a 0–100 display scale"
         )
         self.model_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.model_table.setWordWrap(True)
@@ -330,11 +341,13 @@ class CaseReviewDialog(QDialog):
         model_header = self.model_table.horizontalHeader()
         model_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         model_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        model_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        model_header.sectionResized.connect(lambda *_: self.model_table.resizeRowsToContents())
-        self.model_table.setMinimumHeight(85)
+        model_header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        model_header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        model_header.sectionResized.connect(self._resize_model_table)
+        self.model_table.hide()
         self.model_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.forensics_view = ForensicsView(results_table=self.model_table)
+        self.model_table.cellClicked.connect(self._inspect_model_row)
         model_layout.addWidget(self.forensics_view, 1)
         self.model_tab = scrollable_workspace(model_page)
         self.tabs.addTab(self.model_tab, "AI model results")
@@ -390,22 +403,56 @@ class CaseReviewDialog(QDialog):
         self.visual_note.setWordWrap(True)
         self.visual_note.setTextFormat(Qt.TextFormat.PlainText)
         visual_layout.addWidget(self.visual_note)
+        self.visual_activity = QLabel("Load a verified photo to begin.")
+        self.visual_activity.setTextFormat(Qt.TextFormat.PlainText)
+        self.visual_activity.setWordWrap(True)
+        visual_layout.addWidget(self.visual_activity)
+        self.visual_busy = QProgressBar()
+        self.visual_busy.setRange(0, 0)
+        self.visual_busy.setTextVisible(False)
+        self.visual_busy.setFixedHeight(6)
+        self.visual_busy.setAccessibleName("Visual geometry processing")
+        self.visual_busy.hide()
+        visual_layout.addWidget(self.visual_busy)
+
+        run_group = QWidget()
+        run_tools = QHBoxLayout(run_group)
+        run_tools.setContentsMargins(0, 0, 0, 0)
         self.visual_button = QPushButton("Run visual geometry checks")
         self.visual_button.setAutoDefault(False)
         self.visual_button.clicked.connect(self._check_visual)
-        visual_layout.addWidget(self.visual_button)
-        self.visual_preview = QPushButton("Inspect outline on original photo")
+        run_tools.addWidget(self.visual_button)
+        self.visual_preview = QPushButton("Open in Document Preview")
         self.visual_preview.setAutoDefault(False)
         self.visual_preview.setEnabled(False)
         self.visual_preview.clicked.connect(self._inspect_outline)
-        visual_layout.addWidget(self.visual_preview)
+        run_tools.addWidget(self.visual_preview)
+
+        view_group = QWidget()
+        view_tools = QHBoxLayout(view_group)
+        view_tools.setContentsMargins(0, 0, 0, 0)
+        self.visual_overlay = QCheckBox("Show outline")
+        self.visual_overlay.setChecked(True)
+        self.visual_overlay.setEnabled(False)
+        self.visual_overlay.toggled.connect(self._toggle_visual_outline)
+        view_tools.addWidget(self.visual_overlay)
+        self.visual_image = ImageView()
+        self.visual_image.setAccessibleName("Visual geometry image; wheel to zoom, drag to pan")
+        self.visual_image.setMinimumHeight(150)
+        self.visual_fit = QPushButton("Fit")
+        self.visual_fit.setAutoDefault(False)
+        self.visual_fit.clicked.connect(self.visual_image.fit_image)
+        view_tools.addWidget(self.visual_fit)
+        visual_toolbar = AdaptiveToolbar(run_group, view_group)
+        visual_toolbar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        visual_layout.addWidget(visual_toolbar)
+        visual_layout.addWidget(self.visual_image, 1)
         self.visual_view = QLabel(
-            "Geometry only. A possible outline can be another object. "
-            "No country/version template, security feature or authenticity verification."
+            "Dashed outline: possible card-like object, not a verified boundary. "
+            "Geometry only; no official template, security feature or authenticity check."
         )
         self.visual_view.setWordWrap(True)
         visual_layout.addWidget(self.visual_view)
-        visual_layout.addStretch()
         self.visual_tab = scrollable_workspace(visual_page)
         self.tabs.addTab(self.visual_tab, "Visual validation")
         for index in range(self.tabs.count()):
@@ -553,14 +600,19 @@ class CaseReviewDialog(QDialog):
             self._show_file_checks(file_issue)
         else:
             self.card.set_asset(asset)
+            self.visual_image.set_asset(asset)
             self._set_tab_mark(self.preview_tab, ReviewMark.PASS, "Stored photo matches and opens.")
+        if asset is None:
+            self.visual_activity.setText(
+                "Visual checks require a verified photo. See File checks for the saved photo issue."
+            )
         self.forensics_view.set_results(asset, [])
         reports = case.forensics or {}
         if asset is not None:
             file_report = reports.get("file", {})
             if isinstance(file_report.get("checks"), list):
                 self._show_file_checks(file_report, restored=True)
-            self._show_visual(reports.get("visual"))
+            self._show_visual(reports.get("visual"), restored=True)
             model_report = reports.get("models", {})
             if isinstance(model_report.get("results"), list):
                 self._show_models(
@@ -634,8 +686,8 @@ class CaseReviewDialog(QDialog):
                         else {
                             "Consider retake": ReviewMark.RISK,
                             "Pilot checks available": ReviewMark.PASS,
-                            "Experimental result": ReviewMark.REVIEW,
-                            "Descriptive only": ReviewMark.REVIEW,
+                            "Experimental result": ReviewMark.COMPLETE,
+                            "Descriptive only": ReviewMark.COMPLETE,
                         }.get(finding.status, ReviewMark.INFO)
                     )
                     mark_item(self.evidence_table, item, mark)
@@ -646,7 +698,7 @@ class CaseReviewDialog(QDialog):
         highest = max(marks)
         detail_mark = highest
         if highest == ReviewMark.PASS and ReviewMark.INFO in marks:
-            highest = ReviewMark.REVIEW
+            highest = ReviewMark.COMPLETE
             detail_mark = ReviewMark.INFO
         flagged = [
             self.tabs.tabText(self.tabs.indexOf(tab))
@@ -660,6 +712,7 @@ class CaseReviewDialog(QDialog):
         self.review_summary.setText(
             f"Local sections: {len(marks)} | Passed: {marks.count(ReviewMark.PASS)} | "
             f"Discrepancies: {marks.count(ReviewMark.RISK)} | "
+            f"Completed / limited: {marks.count(ReviewMark.COMPLETE)} | "
             f"Review: {marks.count(ReviewMark.REVIEW)} | "
             f"Informational / unchecked: {marks.count(ReviewMark.INFO)}. "
             "These counts are workflow observations, not an authenticity rating."
@@ -689,7 +742,7 @@ class CaseReviewDialog(QDialog):
             dialog.deleteLater()
 
     def _inspect_flagged_section(self):
-        for mark in (ReviewMark.RISK, ReviewMark.REVIEW, ReviewMark.INFO):
+        for mark in (ReviewMark.RISK, ReviewMark.REVIEW, ReviewMark.COMPLETE, ReviewMark.INFO):
             for index in range(self.tabs.count()):
                 tab = self.tabs.widget(index)
                 if tab is not self.evidence_tab and self._tab_marks.get(tab) == mark:
@@ -1011,56 +1064,116 @@ class CaseReviewDialog(QDialog):
             assessment = stored_assessment(results, source_hash, assessment)
         elif not isinstance(assessment, dict):
             assessment = assess_risk(results, source_hash)
+        scores = summarize_scores(results, source_hash)["scores"]
         self.model_table.setRowCount(len(results))
-        completed = 0
         for row, result in enumerate(results):
             status = result["status"]
-            completed += status == "Experimental result"
+            model = result["model"]
+            score = scores.get(model)
             detail = result["detail"]
+            mark = ReviewMark.REVIEW
             if status == "Not configured":
-                detail = "Not executed — runtime and verified weights are missing."
-            elif status == "Experimental result" and isinstance(result.get("score"), (int, float)):
-                detail = (
-                    f"Tamper signal: {result['score'] * 100:.2f}/100 (raw {result['score']:.4f}) · "
-                    + detail
-                )
-            for col, value in enumerate((result["model"], status, detail)):
+                mark = ReviewMark.INFO
+                detail = "Runtime or weights unavailable."
+            elif status == "Experimental result":
+                if score is not None:
+                    status = "Scored"
+                    mark = ReviewMark.COMPLETE
+                    detail = (
+                        "Map available" if result.get("localization") is not None else "Score only"
+                    )
+                else:
+                    status = "Invalid score"
+                    detail = "Score missing, duplicated, or from a different photo."
+            for col, value in enumerate(
+                (model, status, f"{score:.2f}/100" if score is not None else "—", detail)
+            ):
                 item = QTableWidgetItem(value)
                 if col == 1:
-                    mark = ReviewMark.INFO if status == "Not configured" else ReviewMark.REVIEW
                     mark_item(self.model_table, item, mark)
+                if col == 3:
+                    item.setToolTip(result["detail"] if score is not None else detail)
                 self.model_table.setItem(row, col, item)
-        self.model_table.resizeRowsToContents()
-        note = f"{completed} of 2 models executed · " + (
-            "No AI assessment performed."
-            if not completed
-            else "Experimental observations only; not an authenticity decision."
-        )
+        self.model_table.setVisible(bool(results))
+        self._resize_model_table()
+        completed = len(scores)
+        note = f"{completed} of 2 models returned valid scores."
         if restored:
-            available = sum(r.get("localization") is not None for r in results)
+            available = sum(
+                r.get("model") in scores and r.get("localization") is not None for r in results
+            )
             note += (
                 f" {available}/{completed} saved maps available."
                 if available
-                else " Saved summary only; run AI models once to generate maps."
+                else " Saved summary only. Run AI models to generate maps."
             )
         self.model_note.setText(note)
-        self.forensics_view.set_results(self.card.asset, results, assessment=assessment)
-        level = assessment.get("level", "Inconclusive")
-        self._report_model_level = level
-        attempted = any(result["status"] != "Not configured" for result in results)
-        model_mark = MODEL_RISK_MARKS.get(
-            level, ReviewMark.REVIEW if attempted else ReviewMark.INFO
+        self.forensics_view.set_results(
+            self.card.asset,
+            results,
+            assessment=assessment,
+            basis="saved model run" if restored else "current model run",
         )
-        self._set_tab_mark(self.model_tab, model_mark, f"AI assessment: {level}")
+        self._report_model_level = assessment.get("level", "Inconclusive")
         self._evidence_models = results
-        self._refresh_evidence()
+        self._mark_model_assessment(self._report_model_level)
         if not restored:
             self.model_progress.update_stage(100, "Model check attempt finished.")
-            self.message.setText(f"Model check finished: {completed} of 2 executed.")
+            self.message.setText(f"Model check finished. {note}")
+
+    def _resize_model_table(self, *_):
+        self.model_table.resizeRowsToContents()
+        height = (
+            self.model_table.horizontalHeader().height()
+            + 4
+            + sum(self.model_table.rowHeight(row) for row in range(self.model_table.rowCount()))
+        )
+        self.model_table.setFixedHeight(min(180, max(62, height)))
+
+    def _inspect_model_row(self, row, _column):
+        name = self.model_table.item(row, 0).text()
+        index = self.forensics_view.model.findData(name)
+        if index >= 0:
+            self.forensics_view.model.setCurrentIndex(index)
+
+    def _check_calibration(self):
+        if self.worker is not None or not self.calibration_button.isEnabled():
+            return
+        assessment = assess_local_risk(self._evidence_models, self.case.image_sha256)
+        self.forensics_view.set_assessment(assessment, basis="current profile on saved scores")
+        self._mark_model_assessment(assessment["level"])
+
+    def _mark_model_assessment(self, level):
+        attempted = any(result["status"] != "Not configured" for result in self._evidence_models)
+        scores = summarize_scores(self._evidence_models, getattr(self.card.asset, "sha256", None))
+        complete = scores["coverage"] == scores["expected"]
+        if complete:
+            mark = MODEL_RISK_MARKS.get(level, ReviewMark.COMPLETE)
+        else:
+            mark = ReviewMark.REVIEW if attempted else ReviewMark.INFO
+        self._set_tab_mark(
+            self.model_tab,
+            mark,
+            f"{scores['coverage']}/{scores['expected']} valid scores; AI assessment: {level}. "
+            "Execution success is not authenticity confirmation.",
+        )
+        self._refresh_evidence()
 
     def _check_visual(self):
         if self.case is not None and self.worker is None and self.card.asset is not None:
-            self._run(partial(self._run_visual, self.case, self.card.asset), self._show_visual)
+            self.visual_activity.setText("Running geometry checks on the saved photo…")
+            self.visual_busy.show()
+            self._run(
+                partial(self._run_visual, self.case, self.card.asset),
+                self._show_visual,
+                failed=self._visual_failed,
+            )
+
+    def _visual_failed(self, message):
+        self.visual_busy.hide()
+        self.visual_activity.setText(
+            f"Geometry check failed: {message} Previous saved result retained."
+        )
 
     def _run_visual(self, case, asset, cancel):
         if asset.sha256 != case.image_sha256:
@@ -1079,7 +1192,7 @@ class CaseReviewDialog(QDialog):
             getattr(asset, "height", None),
         )
 
-    def _show_visual(self, report):
+    def _show_visual(self, report, *, restored=False):
         self._visual_report = report
         status, observation, points = self._visual_description()
         self.visual_note.setText(f"{status} | {observation}")
@@ -1087,9 +1200,35 @@ class CaseReviewDialog(QDialog):
             ReviewMark.REVIEW if status in {"Candidate only", "No candidate"} else ReviewMark.INFO
         )
         self._set_tab_mark(self.visual_tab, mark, observation)
+        self.visual_busy.hide()
+        self.visual_overlay.setEnabled(bool(points))
         self.visual_preview.setEnabled(bool(points))
+        self.visual_overlay.blockSignals(True)
+        self.visual_overlay.setChecked(True)
+        self.visual_overlay.blockSignals(False)
+        self.visual_image.set_boundary(points)
         self.card.set_boundary()
+        if status == "Not available":
+            self.visual_activity.setText("No usable saved result. Run visual geometry checks.")
+        else:
+            timestamp = report.get("timestamp")
+            try:
+                checked = (
+                    datetime.fromisoformat(timestamp)
+                    .astimezone(timezone.utc)
+                    .isoformat(timespec="seconds")
+                )
+            except (TypeError, ValueError, OverflowError, OSError):
+                checked = "Unavailable"
+            origin = "Saved result loaded" if restored else "Geometry check completed and saved"
+            self.visual_activity.setText(f"{origin} | Last check (UTC): {checked}")
+        if not restored:
+            self.message.setText(f"Visual geometry check finished. {status}.")
         self._refresh_evidence()
+
+    def _toggle_visual_outline(self, enabled):
+        _, _, points = self._visual_description()
+        self.visual_image.set_boundary(points if enabled else ())
 
     def _inspect_outline(self):
         _, _, points = self._visual_description()
@@ -1158,13 +1297,24 @@ class CaseReviewDialog(QDialog):
         elif checks:
             file_mark = ReviewMark.REVIEW
             if (
-                result.get("version") == FILE_CHECK_VERSION
-                and self.case is not None
+                self.case is not None
                 and outcomes.get("Stored file integrity") == "Consistent"
                 and outcomes.get("File structure") == "Readable"
             ):
-                file_mark = ReviewMark.PASS
-        self._set_tab_mark(self.file_tab, file_mark, self.file_summary.text())
+                file_mark = ReviewMark.COMPLETE
+                if (
+                    result.get("version") == FILE_CHECK_VERSION
+                    and summary.c2pa_status in {"Unsigned", "Valid signature"}
+                    and all(
+                        outcomes.get(name) == "Within pilot range"
+                        for name in ("Sharpness", "Lighting", "Contrast")
+                    )
+                ):
+                    file_mark = ReviewMark.PASS
+        detail = self.file_summary.text()
+        if file_mark == ReviewMark.COMPLETE:
+            detail += " | Some checks incomplete or older; refresh the report."
+        self._set_tab_mark(self.file_tab, file_mark, detail)
         notes = self._file_check_explanation(checks, summary.priority, summary.c2pa_status)
         if restored:
             notes.append("Saved report.")
@@ -1331,7 +1481,7 @@ class CaseReviewDialog(QDialog):
             self.pause_button.setEnabled(False)
             self.cancel_button.setEnabled(False)
 
-    def _run(self, job, done, *, ocr=False, model_controls=False):
+    def _run(self, job, done, *, ocr=False, model_controls=False, failed=None):
         self.message.setText("Working…")
         self.worker = Worker(
             job, self, reports_progress=ocr or model_controls, reports_control=model_controls
@@ -1351,6 +1501,8 @@ class CaseReviewDialog(QDialog):
         self._update_controls()
         self.worker.succeeded.connect(done, Qt.ConnectionType.QueuedConnection)
         self.worker.failed.connect(self.message.setText, Qt.ConnectionType.QueuedConnection)
+        if failed is not None:
+            self.worker.failed.connect(failed, Qt.ConnectionType.QueuedConnection)
         self.worker.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         self.worker.start()
 
@@ -1373,7 +1525,22 @@ class CaseReviewDialog(QDialog):
         self.preview_ocr.setEnabled(self.worker is None and self.case is not None)
         self.forensics_button.setEnabled(self.worker is None and self.file_case is not None)
         self.model_button.setEnabled(self.worker is None and self.case is not None)
-        self.visual_button.setEnabled(self.worker is None and self.case is not None)
+        model_scores = summarize_scores(
+            self._evidence_models, getattr(self.card.asset, "sha256", None)
+        )
+        self.calibration_button.setEnabled(
+            self.worker is None
+            and self.case is not None
+            and model_scores["coverage"] == model_scores["expected"]
+        )
+        visual_ready = self.case is not None and self.card.asset is not None
+        self.visual_button.setEnabled(self.worker is None and visual_ready)
+        if not visual_ready or self.worker is None:
+            self.visual_button.setText("Run visual geometry checks")
+        elif self.visual_busy.isHidden():
+            self.visual_button.setText("Another check is running")
+        else:
+            self.visual_button.setText("Checking geometry…")
         self.report_button.setEnabled(self.worker is None and self._evidence_ready)
         active = self.worker is None and self.actions.count() > 1
         self.actions.setEnabled(active)

@@ -61,7 +61,12 @@ def describe_geometry(report, source_sha256, width=None, height=None):
         return "Not available", "Run visual geometry checks on the verified photo.", ()
     points = report.get("boundary")
     if points == []:
-        return "No candidate", "No card-like outline located. Inspect the photo manually.", ()
+        return (
+            "No candidate",
+            "No card-like outline located. Check that all four corners are in frame "
+            "and that the card stands out from the background.",
+            (),
+        )
     validated = validate_boundary(points, report["width"], report["height"])
     if not validated:
         return "Not available", "Saved boundary is invalid; rerun visual checks.", ()

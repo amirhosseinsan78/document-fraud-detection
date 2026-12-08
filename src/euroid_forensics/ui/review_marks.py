@@ -10,13 +10,15 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 class ReviewMark(IntEnum):
     INFO = 0
     PASS = 1
-    REVIEW = 2
-    RISK = 3
+    COMPLETE = 2
+    REVIEW = 3
+    RISK = 4
 
 
 LABELS = {
     ReviewMark.INFO: "Informational or not checked",
     ReviewMark.PASS: "Local check passed",
+    ReviewMark.COMPLETE: "Completed; limited conclusion",
     ReviewMark.REVIEW: "Needs review",
     ReviewMark.RISK: "Risk or discrepancy",
 }
@@ -53,7 +55,7 @@ def _icon(mark, dark):
 
 def status_icon(widget, mark):
     dark = widget.palette().base().color().lightness() < 128
-    return _icon(mark, dark)
+    return _icon(ReviewMark.PASS if mark == ReviewMark.COMPLETE else mark, dark)
 
 
 def mark_item(table, item, mark):

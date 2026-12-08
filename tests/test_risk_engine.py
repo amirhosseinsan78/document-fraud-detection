@@ -1,11 +1,17 @@
 import csv
 import hashlib
 import io
+import json
 
 import pytest
 
 from euroid_forensics.fraud_detection.calibration import calibrate, read_records
-from euroid_forensics.fraud_detection.risk_engine import assess_risk, upper_error, validate_profile
+from euroid_forensics.fraud_detection.risk_engine import (
+    assess_local_risk,
+    assess_risk,
+    upper_error,
+    validate_profile,
+)
 
 
 def observations(a=0.6666, b=0.9219):
@@ -67,6 +73,22 @@ def test_profile_checkpoint_and_metric_mismatch_fail_closed():
     with pytest.raises(ValueError):
         validate_profile(p)
     assert assess_risk(observations(), "s", p)["level"] == "Inconclusive"
+
+
+def test_local_assessment_requires_an_active_profile_for_these_checkpoints(tmp_path, monkeypatch):
+    path = tmp_path / "risk-profile.json"
+    monkeypatch.setattr("euroid_forensics.fraud_detection.risk_engine.profile_path", lambda: path)
+    results = observations(0.0, 0.0)
+    absent = assess_local_risk(results, "s")
+    assert absent["level"] == "Inconclusive"
+    assert "no active KTP-el profile" in absent["reason"]
+
+    path.write_text(json.dumps(profile()), encoding="utf-8")
+    assert assess_local_risk(results, "s")["level"] == "Low"
+    results[0]["checkpoint_sha256"] = "d" * 64
+    mismatch = assess_local_risk(results, "s")
+    assert mismatch["level"] == "Inconclusive"
+    assert "Checkpoint mismatch" in mismatch["reason"]
 
 
 def synthetic_csv():

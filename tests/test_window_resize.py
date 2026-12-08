@@ -89,7 +89,7 @@ def test_intake_and_admin_windows_resize_with_accessible_actions(qtbot, tmp_path
             assert view.viewer.height() >= 400
             assert (
                 view.viewer.mapTo(review, view.viewer.rect().topLeft()).x()
-                < review.model_table.mapTo(review, review.model_table.rect().topLeft()).x()
+                < view.comparison_note.mapTo(review, view.comparison_note.rect().topLeft()).x()
             )
         review.tabs.setCurrentIndex(0)
         qtbot.wait(20)

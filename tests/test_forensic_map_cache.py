@@ -73,15 +73,14 @@ def test_saved_maps_reopen_in_admin(qtbot, tmp_path, monkeypatch):
     qtbot.waitUntil(lambda: reopened.worker is None)
     assert "2/2 saved maps available" in reopened.model_note.text()
     view = reopened.forensics_view
-    assert "40.00/100" in view.signal_label.text()
-    assert "2/2 scores" in view.signal_label.text()
-    assert view.signal_bar.value() == 4000
+    assert reopened.model_table.item(0, 2).text() == "40.00/100"
+    assert "2 of 2 models returned valid scores" in reopened.model_note.text()
     assert "Raw score gap: 0.00 points" in view.comparison_note.text()
-    assert "manual review" in view.comparison_note.text()
     assert "uncalibrated" in view.risk_note.text()
     assert view.model.itemText(0) == "DiffNet"
     assert view.model.itemText(1) == "TruFor"
-    view.model.setCurrentIndex(1)
+    reopened.model_table.cellClicked.emit(1, 0)
+    assert view.model.currentData() == "TruFor"
     view.mode.setCurrentIndex(view.mode.findData("confidence"))
     assert np.all(view.viewer.asset.bgr == 204)
     assert not view.opacity.isEnabled()
