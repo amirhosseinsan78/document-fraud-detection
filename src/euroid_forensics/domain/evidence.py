@@ -133,7 +133,7 @@ def aggregate_evidence(
                 "Classical image analysis",
                 "Image Forensics",
                 "Descriptive only" if results else "Not available",
-                f"{sum(r['status'] == 'Descriptive only' for r in results)}/6 descriptive measurements; inspect individual results."
+                f"{sum(r['status'] == 'Descriptive only' for r in results)}/{sum(r['status'] != 'Not applicable' for r in results)} applicable measurements; inspect individual results."
                 if results
                 else "Run classical image analysis.",
                 "Uncalibrated, overlapping signals; no independent fraud verdict.",

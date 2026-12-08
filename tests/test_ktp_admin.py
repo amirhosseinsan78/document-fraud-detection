@@ -1134,3 +1134,26 @@ def test_evidence_last_and_compact_rows(qtbot, saved_case):
         or table.viewport().width() >= 740
     )
     assert table.item(0, 4).text()
+
+
+def test_classical_diagnostic_map_restored(qtbot, saved_case):
+    repo, _, _ = saved_case
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog._evidence_ready)
+    dialog.tabs.setCurrentWidget(dialog.classical_tab)
+    dialog.classical_button.click()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.classical_table.rowCount() == 6)
+    dialog.classical_table.setCurrentCell(2, 0)
+    assert dialog.classical_map_button.isEnabled()
+    assert dialog._current_classical_grid() is not None
+    reopened = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(reopened)
+    reopened.show()
+    qtbot.waitUntil(lambda: reopened.worker is None and reopened._evidence_ready)
+    reopened.classical_table.setCurrentCell(3, 0)
+    assert reopened.classical_map_button.isEnabled()
+    assert reopened._current_classical_grid() is not None
+    reopened.classical_table.setCurrentCell(0, 0)
+    assert not reopened.classical_map_button.isEnabled()

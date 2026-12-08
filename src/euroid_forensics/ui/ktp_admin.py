@@ -41,7 +41,11 @@ from euroid_forensics.document_validation.visual import describe_geometry, inspe
 from euroid_forensics.domain.evidence import aggregate_evidence
 from euroid_forensics.domain.investigation import build_investigation_report
 from euroid_forensics.domain.ktp_intake import FIELDS
-from euroid_forensics.fraud_detection.classical import inspect_classical, validated_rows
+from euroid_forensics.fraud_detection.classical import (
+    diagnostic_grid,
+    inspect_classical,
+    validated_rows,
+)
 from euroid_forensics.fraud_detection.model_runner import run_models
 from euroid_forensics.fraud_detection.provenance import (
     FILE_CHECK_VERSION,
@@ -74,6 +78,7 @@ from euroid_forensics.storage.case_repository import (
     CaseRepository,
     CaseReview,
 )
+from euroid_forensics.ui.classical_map import ClassicalMapDialog
 from euroid_forensics.ui.forensics_view import ForensicsView
 from euroid_forensics.ui.image_view import ImageView
 from euroid_forensics.ui.investigation_report import InvestigationReportDialog
@@ -357,6 +362,11 @@ class CaseReviewDialog(QDialog):
         self.classical_button.setAutoDefault(False)
         self.classical_button.clicked.connect(self._check_classical)
         classical_actions.addWidget(self.classical_button)
+        self.classical_map_button = QPushButton("View diagnostic map")
+        self.classical_map_button.setAutoDefault(False)
+        self.classical_map_button.setEnabled(False)
+        self.classical_map_button.clicked.connect(self._open_classical_map)
+        classical_actions.addWidget(self.classical_map_button)
         classical_actions.addStretch()
         classical_layout.addLayout(classical_actions)
         self.classical_table = EvidenceTable((0.19, 0.15, 0.33, 0.33))
@@ -369,6 +379,9 @@ class CaseReviewDialog(QDialog):
         self.classical_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.classical_table.verticalHeader().hide()
         self.classical_table.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.classical_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.classical_table.currentCellChanged.connect(self._update_classical_map)
+        self.classical_table.cellDoubleClicked.connect(self._open_classical_map)
         classical_layout.addWidget(self.classical_table, 1)
         self.classical_tab = scrollable_workspace(classical_page)
         self.tabs.addTab(self.classical_tab, "Image Forensics")
@@ -1442,6 +1455,40 @@ class CaseReviewDialog(QDialog):
             self.card.set_boundary(points)
             self.tabs.setCurrentWidget(self.tabs.widget(0))
 
+    def _current_classical_grid(self):
+        asset = self.card.asset
+        if asset is None:
+            return None
+        return diagnostic_grid(
+            self._classical_report,
+            asset.sha256,
+            self.classical_table.currentRow(),
+            asset.width,
+            asset.height,
+        )
+
+    def _update_classical_map(self, *_):
+        self.classical_map_button.setEnabled(
+            self.worker is None and self._current_classical_grid() is not None
+        )
+
+    def _open_classical_map(self, *_):
+        if self.worker is not None:
+            return
+        grid = self._current_classical_grid()
+        if grid is None:
+            return
+        index = self.classical_table.currentRow()
+        result = self._classical_report["results"][index]
+        rect, values = grid
+        dialog = ClassicalMapDialog(
+            self.card.asset, result["tool"], rect, values, result["grid"]["unit"], self
+        )
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
     def _check_classical(self):
         if self.case is not None and self.worker is None and self.card.asset is not None:
             self._run(
@@ -1468,8 +1515,10 @@ class CaseReviewDialog(QDialog):
         self.classical_table.reflow()
         self.classical_table.schedule_reflow()
         count = sum(r["status"] == "Descriptive only" for r in rows)
+        applicable = sum(r["status"] != "Not applicable" for r in rows)
+        self._update_classical_map()
         self.classical_note.setText(
-            f"{count}/6 descriptive measurements. No validated fraud score. "
+            f"{count}/{applicable or 6} applicable measurements; {len(rows) - applicable} not applicable. No validated fraud score. "
             + (
                 "Saved report."
                 if restored and rows
@@ -1478,8 +1527,12 @@ class CaseReviewDialog(QDialog):
         )
         self._set_tab_mark(
             self.classical_tab,
-            ReviewMark.COMPLETE if count == 6 else ReviewMark.REVIEW if rows else ReviewMark.INFO,
-            f"{count}/6 descriptive measurements; no authenticity conclusion.",
+            ReviewMark.COMPLETE
+            if applicable and count == applicable
+            else ReviewMark.REVIEW
+            if rows
+            else ReviewMark.INFO,
+            f"{count}/{applicable or 6} applicable measurements; no authenticity conclusion.",
         )
         self._refresh_evidence()
         if not restored:
@@ -1791,6 +1844,7 @@ class CaseReviewDialog(QDialog):
         self.forensics_button.setEnabled(self.worker is None and self.file_case is not None)
         self.model_button.setEnabled(self.worker is None and self.case is not None)
         self.classical_button.setEnabled(self.worker is None and self.case is not None)
+        self._update_classical_map()
         model_scores = summarize_scores(
             self._evidence_models, getattr(self.card.asset, "sha256", None)
         )

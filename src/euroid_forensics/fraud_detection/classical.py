@@ -12,7 +12,7 @@ from euroid_forensics.document_validation.visual import validate_boundary
 from euroid_forensics.image_processing.quality import assess_quality
 from euroid_forensics.services import check_cancelled
 
-VERSION = 1
+VERSION = 2
 TOOLS = (
     "JPEG compression",
     "Double JPEG screening",
@@ -53,7 +53,7 @@ def _jpeg(data, gray):
     with Image.open(BytesIO(data)) as image:
         if image.format != "JPEG":
             return [
-                row(name, "Original container is not JPEG.", "Not applicable") for name in TOOLS[:3]
+                row(name, "Original container is not JPEG.", "Not applicable") for name in TOOLS[:2]
             ]
         tables = image.quantization or {}
         orientation = image.getexif().get(274, 1)
@@ -61,7 +61,7 @@ def _jpeg(data, gray):
     if not quant or len(quant) != 64:
         return [
             row(name, "Usable luminance quantization table unavailable.", "Not available")
-            for name in TOOLS[:3]
+            for name in TOOLS[:2]
         ]
     first = row(
         TOOLS[0], f"{len(tables)} quantization tables; luminance steps {min(quant)}–{max(quant)}."
@@ -107,7 +107,20 @@ def _jpeg(data, gray):
     return [first, second]
 
 
-def _ela(bgr):
+def _grid(values, rect, unit):
+    # Persist only bounded, coarse diagnostic summaries, never source pixels.
+    h, w = values.shape
+    reduced = cv2.resize(
+        values.astype(np.float32), (min(32, w), min(32, h)), interpolation=cv2.INTER_AREA
+    )
+    return {
+        "rect": list(rect),
+        "unit": unit,
+        "values": np.round(reduced.astype(np.float64), 3).tolist(),
+    }
+
+
+def _ela(bgr, is_jpeg):
     if bgr.shape[0] * bgr.shape[1] > 8_000_000:
         return row(
             TOOLS[2], "Native recompression exceeds diagnostic pixel budget.", "Not available"
@@ -119,13 +132,22 @@ def _ela(bgr):
     if decoded is None or decoded.shape != bgr.shape:
         return row(TOOLS[2], "Diagnostic decoding unavailable.", "Not available")
     residual = cv2.absdiff(bgr, decoded).mean(axis=2, dtype=np.float32)
-    return row(
+    result = row(
         TOOLS[2],
-        f"Mean absolute residual {residual.mean():.2f}; 95th percentile {np.percentile(residual, 95):.2f}. Fixed diagnostic encoding.",
+        f"Mean absolute residual {residual.mean():.2f}; 95th percentile {np.percentile(residual, 95):.2f}. Fixed diagnostic encoding."
+        + (
+            ""
+            if is_jpeg
+            else " Non-JPEG input: recompression sensitivity only, not evidence of JPEG history."
+        ),
     )
+    result["grid"] = _grid(
+        residual, (0, 0, bgr.shape[1], bgr.shape[0]), "Mean absolute pixel difference"
+    )
+    return result
 
 
-def _noise(gray):
+def _noise(gray, rect):
     residual = gray.astype(np.float32) - cv2.GaussianBlur(gray.astype(np.float32), (5, 5), 0)
     h, w = gray.shape
     tiles = [
@@ -134,10 +156,17 @@ def _noise(gray):
     if not tiles:
         return row(TOOLS[3], "Insufficient image area.", "Not available")
     scales = np.array([np.median(abs(t - np.median(t))) for t in tiles])
-    return row(
+    result = row(
         TOOLS[3],
-        f"{len(scales)} tiles; median residual MAD {np.median(scales):.2f}; 10th–90th percentile {np.percentile(scales, 10):.2f}–{np.percentile(scales, 90):.2f}.",
+        f"{len(scales)} tiles; median residual MAD {np.median(scales):.2f}; 10th-90th percentile {np.percentile(scales, 10):.2f}-{np.percentile(scales, 90):.2f}.",
     )
+    x, y, _, _ = rect
+    result["grid"] = _grid(
+        scales.reshape(h // 32, w // 32),
+        (x, y, w // 32 * 32, h // 32 * 32),
+        "High-pass residual MAD",
+    )
+    return result
 
 
 def _copy_move(gray):
@@ -194,18 +223,16 @@ def inspect_classical(data, asset, cancel):
     small = _bounded(gray)
     # Avoid introducing interpolation into residual-based measurements.
     h, w = gray.shape
-    native = gray[
-        max(0, (h - 1000) // 2) : max(0, (h - 1000) // 2) + 1000,
-        max(0, (w - 1000) // 2) : max(0, (w - 1000) // 2) + 1000,
-    ]
+    x, y = max(0, (w - 1000) // 2), max(0, (h - 1000) // 2)
+    native = gray[y : y + 1000, x : x + 1000]
+    rect = (x, y, native.shape[1], native.shape[0])
     check_cancelled(cancel)
     rows = _jpeg(data, gray)
-    if len(rows) == 2:
-        check_cancelled(cancel)
-        rows.append(_ela(asset.bgr))
+    check_cancelled(cancel)
+    rows.append(_ela(asset.bgr, rows[0]["status"] != "Not applicable"))
     for measure, sample in ((_noise, native), (_copy_move, small), (_resampling, native)):
         check_cancelled(cancel)
-        result = measure(sample)
+        result = measure(sample, rect) if measure is _noise else measure(sample)
         if sample.shape != gray.shape:
             result["observation"] += (
                 " Bounded native center sample."
@@ -217,6 +244,8 @@ def inspect_classical(data, asset, cancel):
         "version": VERSION,
         "source_sha256": asset.sha256,
         "timestamp": datetime.now(timezone.utc).isoformat(),
+        "width": w,
+        "height": h,
         "results": rows,
     }
 
@@ -242,6 +271,42 @@ def validated_rows(report, source_sha256):
         ):
             return []
     return results
+
+
+def diagnostic_grid(report, source_sha256, index, width, height):
+    rows = validated_rows(report, source_sha256)
+    if (
+        not rows
+        or index not in (2, 3)
+        or report.get("width") != width
+        or report.get("height") != height
+    ):
+        return None
+    grid = rows[index].get("grid")
+    if not isinstance(grid, dict):
+        return None
+    if grid.get("unit") != (
+        "Mean absolute pixel difference" if index == 2 else "High-pass residual MAD"
+    ):
+        return None
+    rect = grid.get("rect")
+    if not isinstance(rect, list) or len(rect) != 4 or any(type(v) is not int for v in rect):
+        return None
+    x, y, w, h = rect
+    if min(x, y) < 0 or min(w, h) < 1 or x + w > width or y + h > height:
+        return None
+    values = grid.get("values")
+    if (
+        not isinstance(values, list)
+        or not 1 <= len(values) <= 32
+        or not all(isinstance(r, list) and 1 <= len(r) <= 32 for r in values)
+    ):
+        return None
+    if any(len(r) != len(values[0]) for r in values) or any(
+        type(v) not in (float, int) or not 0 <= v <= 255 for r in values for v in r
+    ):
+        return None
+    return rect, np.asarray(values, dtype=np.float32)
 
 
 def card_region_quality(asset):

@@ -127,3 +127,15 @@ leaves that measurement unavailable. Neither an outline nor these measurements v
 Validation on independently labelled data, visualization maps, and calibrated thresholds remain
 future work. Background patterns, benign processing, and repetitive card printing can influence
 multiple measurements.
+
+
+### Classical diagnostics v2
+
+ELA and noise residual measurements now include bounded, source-bound diagnostic grids
+(up to 32 by 32 cells). Select a supported result and open **View diagnostic map**.
+The map shows the measured region and the numeric display range. Colors are not
+tampering probabilities. PNG recompression is supported as a descriptive sensitivity
+test, not evidence of prior JPEG encoding. The two JPEG-specific checks remain
+not applicable to PNG. Not-applicable checks are excluded from coverage counts.
+Older classical reports must be rerun to obtain v2 maps.
+Copy-move and resampling visualization and independent dataset validation remain pending.
