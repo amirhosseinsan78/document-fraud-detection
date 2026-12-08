@@ -84,8 +84,23 @@ def _valid_result(result, source):
     )
 
 
+def require_benchmark_auc():
+    """Load the optional ROC-AUC implementation before starting a benchmark."""
+    try:
+        from sklearn.metrics import roc_auc_score
+    except (ImportError, OSError) as exc:
+        raise ValueError(
+            "Dataset Lab requires the calibration extra (scikit-learn). "
+            "From the project folder, install it in the app environment with "
+            'uv pip install --python .venv/Scripts/python.exe -e ".[calibration]" '
+            "and restart the app."
+        ) from exc
+    return roc_auc_score
+
+
 def benchmark(records, output, cancel, progress, pause, *, runner=run_models):
     """Append completed score rows to a new local CSV; cancellation retains completed rows."""
+    roc_auc_score = require_benchmark_auc()
     seen = set()
     with Path(output).open("x", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=SCORE_FIELDS)
@@ -164,12 +179,12 @@ def benchmark(records, output, cancel, progress, pause, *, runner=run_models):
             stream.flush()
             rows.append(row)
             progress(int((i + 1) * 100 / len(records)), f"Completed {i + 1}/{len(records)} images")
-    return summarize_benchmark(rows)
+    return summarize_benchmark(rows, roc_auc_score=roc_auc_score)
 
 
-def summarize_benchmark(rows):
-    from sklearn.metrics import roc_auc_score
-
+def summarize_benchmark(rows, *, roc_auc_score=None):
+    if roc_auc_score is None:
+        roc_auc_score = require_benchmark_auc()
     report = {
         "attempted": len(rows),
         "complete": sum(r["status"] == "Complete" for r in rows),
@@ -184,6 +199,7 @@ def summarize_benchmark(rows):
             auc = float(roc_auc_score(labels, [float(r[name]) for r in valid]))
         report["models"][name] = {
             "coverage": len(valid),
+            "unscored": report["attempted"] - len(valid),
             "unaltered": labels.count(0),
             "altered": labels.count(1),
             "auc": auc,

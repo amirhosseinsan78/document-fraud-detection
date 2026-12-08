@@ -76,6 +76,8 @@ def test_saved_maps_reopen_in_admin(qtbot, tmp_path, monkeypatch):
     assert "40.00/100" in view.signal_label.text()
     assert "2/2 scores" in view.signal_label.text()
     assert view.signal_bar.value() == 4000
+    assert "Raw score gap: 0.00 points" in view.comparison_note.text()
+    assert "manual review" in view.comparison_note.text()
     assert "uncalibrated" in view.risk_note.text()
     assert view.model.itemText(0) == "DiffNet"
     assert view.model.itemText(1) == "TruFor"

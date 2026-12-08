@@ -17,7 +17,11 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from euroid_forensics.fraud_detection.dataset_lab import benchmark, read_manifest
+from euroid_forensics.fraud_detection.dataset_lab import (
+    benchmark,
+    read_manifest,
+    require_benchmark_auc,
+)
 from euroid_forensics.ui.resizable import dialog_workspace
 from euroid_forensics.ui.worker import Worker
 
@@ -104,6 +108,7 @@ class DatasetLab(QDialog):
         try:
             if not all(field.text().strip() for field in (self.root, self.manifest, self.output)):
                 raise ValueError("Select dataset, manifest and new output file.")
+            require_benchmark_auc()
             records = read_manifest(self.root.text(), self.manifest.text())
             output = Path(self.output.text())
             if output.exists() or output.suffix.lower() != ".csv":
@@ -130,8 +135,15 @@ class DatasetLab(QDialog):
         lines = [f"Completed both engines: {report['complete']}/{report['attempted']}"]
         for name, row in report["models"].items():
             auc = "Unavailable" if row["auc"] is None else f"{row['auc']:.4f}"
-            lines.append(f"{name}: coverage {row['coverage']}/{report['attempted']}; ROC-AUC {auc}")
+            lines.append(
+                f"{name}: {row['coverage']}/{report['attempted']} scored · "
+                f"{row['unscored']} unscored · ROC-AUC {auc}"
+            )
             lines.append(f"  Evaluated: {row['unaltered']} unaltered, {row['altered']} altered")
+        lines.append(
+            "ROC-AUC measures ranking across labeled samples with scores. "
+            "It does not give an authenticity percentage for an image."
+        )
         lines.append("Research benchmark only. No operational risk profile was installed.")
         self.results.setPlainText("\n".join(lines))
         self.status.setText("Benchmark completed. Scores saved locally.")

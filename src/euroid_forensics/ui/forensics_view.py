@@ -85,6 +85,14 @@ class ForensicsView(QWidget):
             "Maximum of available raw image scores on a 0–100 display scale. Not a combined probability or validated risk score."
         )
         side.addWidget(self.signal_bar)
+        self.comparison_note = QLabel()
+        self.comparison_note.setWordWrap(True)
+        self.comparison_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.comparison_note.setAccessibleName("Raw model comparison")
+        self.comparison_note.setToolTip(
+            "Models have different response scales. This descriptive gap is not a calibrated disagreement probability or risk threshold. Compare localization maps and independent evidence."
+        )
+        side.addWidget(self.comparison_note)
         self.risk_note = QLabel("Risk: Inconclusive · manual review")
         self.risk_note.setTextFormat(Qt.TextFormat.PlainText)
         self.risk_note.setWordWrap(True)
@@ -152,6 +160,18 @@ class ForensicsView(QWidget):
         )
         self.signal_bar.setVisible(strongest is not None)
         self.signal_bar.setValue(round(strongest * 100) if strongest is not None else 0)
+        spread = summary["spread"]
+        scores = summary["scores"]
+        if spread is None:
+            self.comparison_note.setText(
+                "Model comparison unavailable: two unique source-matched scores are required."
+            )
+        else:
+            self.comparison_note.setText(
+                f"DiffNet {scores['DiffNet']:.2f}/100 | TruFor {scores['TruFor']:.2f}/100\n"
+                f"Raw score gap: {spread:.2f} points. Compare maps during manual review; "
+                "agreement does not establish authenticity."
+            )
         risk = (
             assessment
             if isinstance(assessment, dict)
