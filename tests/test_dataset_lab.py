@@ -82,6 +82,33 @@ def test_lab_shows_install_hint_before_creating_worker(tmp_path, without_calibra
     assert not output.exists()
 
 
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [
+        ("path,group,label\na.png\nb.png,b,1\n", "line 2"),
+        ("path,group,label\na.png,a,0,extra\nb.png,b,1\n", "line 2"),
+        ("path,group,label,label\na.png,a,0,0\nb.png,b,1,1\n", "must be unique"),
+    ],
+)
+def test_manifest_reports_malformed_rows_before_benchmark(tmp_path, contents, message):
+    manifest = samples(tmp_path)
+    manifest.write_text(contents, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        read_manifest(tmp_path, manifest)
+
+
+def test_lab_explains_truncated_manifest_before_creating_worker(tmp_path, open_lab):
+    manifest = samples(tmp_path)
+    manifest.write_text("path,group,label\na.png\nb.png,b,1\n", encoding="utf-8")
+    output = tmp_path / "scores.csv"
+    dialog = open_lab(manifest, output)
+    dialog.confirm.setChecked(True)
+    dialog.run_button.click()
+    assert "line 2" in dialog.status.text()
+    assert dialog.worker is None
+    assert not output.exists()
+
+
 def test_manifest_and_batch_synthetic(tmp_path):
     manifest = samples(tmp_path)
     records = read_manifest(tmp_path, manifest)
