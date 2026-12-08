@@ -45,3 +45,22 @@ For the 200-image public pilot, the optional Windows-only CLI can use a separate
 The runner keeps outputs and scratch files outside the repository, checks group and source separation, records runtime and checkpoint metadata, and acquires an exclusive batch lock. It writes each completed score atomically, preserves valid scores on restart, and retries failed samples in later passes (at most three passes per invocation). After eight consecutive failures it checks CUDA health and stops safely if the check fails. A STOP file in the output directory requests a stop between samples; remove it deliberately to resume. The runner requests prevention of automatic idle sleep while active. A machine shutdown or GPU failure can still interrupt processing. Missing outputs remain missing, and a run with unresolved samples is not a completed benchmark.
 
 The local pilot demonstrated two successful GPU smoke results, but full-resolution batch inference has also produced intermittent missing-output errors. Retry support does not establish the root cause or guarantee successful inference. CUDA-enabled DiffNet setup is still experimental. Do not treat either runtime's setup as proof of accuracy or apply public-pilot scores to operational KTP risk decisions.
+
+## Classical held-out discrimination study
+
+A separate research-only CLI fits a fixed exploratory baseline on the development
+manifest, then reports aggregate ROC-AUC and balanced accuracy on a retained
+manifest. It compares four classical feature families and their combination on
+the same complete-case cohort, separately by file format. It refuses overlapping
+groups, duplicate image bytes and small complete-case cohorts. It exports no
+trained model, per-image prediction or operational threshold. The minimum cohort
+is an engineering smoke-study gate, not statistical evidence of deployment readiness.
+
+Example for the local FantasyID pilot (use a new JSON output path):
+
+    .\.venv\Scripts\python.exe -m euroid_forensics.fraud_detection.classical_evaluation D:\euroid-datasets\FantasyID\extracted\FantasyID D:\euroid-datasets\FantasyID\pilot-v1\train-manifest.csv D:\euroid-datasets\FantasyID\pilot-v1\test-manifest.csv D:\euroid-datasets\FantasyID\pilot-v1\classical-heldout.json --per-class 20
+
+The retained set must not be used for tuning. A new independent test set is needed
+after any feature/model selection prompted by these results. This experiment is
+not a KTP-el validation and does not change case-review decisions. JPEG-specific
+diagnostics and AI fusion are outside this initial baseline.
