@@ -44,12 +44,24 @@ def source_rows(root, split):
 
 
 def supported(root, path):
-    with Image.open(root / path) as image:
-        return (
-            image.format == "JPEG"
-            and image.width * image.height <= 24_000_000
-            and image.getexif().get(274, 1) == 1
-        )
+    with (root / path).open("rb") as stream:
+        try:
+            with Image.open(stream) as image:
+                if (
+                    image.format != "JPEG"
+                    or image.width * image.height > 24_000_000
+                    or image.getexif().get(274, 1) != 1
+                ):
+                    return False
+                # JPEG headers can be intact even when the pixel data is truncated.
+                image.load()
+        except Image.DecompressionBombError:
+            return False
+        except OSError as exc:
+            if exc.errno is not None:
+                raise
+            return False
+    return True
 
 
 def build_pilots(root, output, *, per_class=PER_CLASS, seed=SEED):

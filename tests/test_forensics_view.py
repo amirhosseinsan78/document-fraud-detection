@@ -101,3 +101,21 @@ def test_opacity_does_not_move_image_or_recreate_scene(qtbot):
         assert view.viewer._pixmap is item
         assert view.viewer.transform() == transform
         assert view.viewer.mapToScene(view.viewer.viewport().rect().center()) == center
+
+
+def test_viewer_ignores_out_of_range_saved_model_score(qtbot):
+    asset = ImageAsset("synthetic.jpg", "a" * 64, np.zeros((48, 64, 3), dtype=np.uint8))
+    saved = {"status": "Experimental result", "source_sha256": asset.sha256}
+    view = ForensicsView()
+    qtbot.addWidget(view)
+    view.set_results(
+        asset,
+        [
+            {**saved, "model": "DiffNet", "score": 10**400},
+            {**saved, "model": "TruFor", "score": 0.75},
+        ],
+    )
+    assert "TruFor 75.00/100" in view.comparison_note.text()
+    assert "Score comparison requires both models." in view.comparison_note.text()
+    assert "Incomplete valid model evidence." in view.risk_note.text()
+    assert view.viewer.asset is asset

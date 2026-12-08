@@ -6,6 +6,7 @@ from threading import Event
 
 import pytest
 from PIL import Image
+from PySide6.QtWidgets import QFileDialog, QPushButton
 
 from euroid_forensics.fraud_detection.dataset_lab import benchmark, read_manifest
 from euroid_forensics.services import AnalysisCancelled
@@ -79,6 +80,33 @@ def test_lab_shows_install_hint_before_creating_worker(tmp_path, without_calibra
     assert install_command in dialog.status.text()
     assert dialog.worker is None
     assert dialog.run_button.isEnabled()
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [
+        ("path,group,label\na.png\nb.png,b,1\n", "line 2"),
+        ("path,group,label\na.png,a,0,extra\nb.png,b,1\n", "line 2"),
+        ("path,group,label,label\na.png,a,0,0\nb.png,b,1,1\n", "must be unique"),
+    ],
+)
+def test_manifest_reports_malformed_rows_before_benchmark(tmp_path, contents, message):
+    manifest = samples(tmp_path)
+    manifest.write_text(contents, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        read_manifest(tmp_path, manifest)
+
+
+def test_lab_explains_truncated_manifest_before_creating_worker(tmp_path, open_lab):
+    manifest = samples(tmp_path)
+    manifest.write_text("path,group,label\na.png\nb.png,b,1\n", encoding="utf-8")
+    output = tmp_path / "scores.csv"
+    dialog = open_lab(manifest, output)
+    dialog.confirm.setChecked(True)
+    dialog.run_button.click()
+    assert "line 2" in dialog.status.text()
+    assert dialog.worker is None
     assert not output.exists()
 
 
@@ -175,6 +203,71 @@ def test_lab_ui_requires_confirmation_and_shows_report(qtbot, tmp_path, monkeypa
     assert "does not give an authenticity percentage" in summary
     assert dialog.run_button.isEnabled()
     assert output.exists()
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected_status"),
+    [
+        ("success", "Benchmark completed."),
+        ("failure", "Synthetic benchmark failed."),
+        ("cancel", "Cancelled."),
+    ],
+)
+def test_lab_locks_browse_paths_during_benchmark(
+    qtbot, tmp_path, monkeypatch, open_lab, outcome, expected_status
+):
+    manifest = samples(tmp_path)
+    output = tmp_path / "scores.csv"
+    replacement = tmp_path / "replacement.csv"
+    selection = output
+    started = Event()
+    finish = Event()
+    worker_outputs = []
+
+    def slow_benchmark(records, path, cancel, progress, pause):
+        worker_outputs.append(path)
+        started.set()
+        if not finish.wait(timeout=10):
+            raise RuntimeError("Test did not release the benchmark.")
+        if outcome == "failure":
+            raise ValueError(expected_status)
+        return {"attempted": len(records), "complete": 0, "models": {}}
+
+    monkeypatch.setattr("euroid_forensics.ui.dataset_lab.benchmark", slow_benchmark)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(tmp_path / "other"))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(replacement), ""))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(selection), ""))
+
+    dialog = open_lab(manifest, tmp_path / "initial.csv")
+    buttons = [button for button in dialog.findChildren(QPushButton) if button.text() == "Browse…"]
+    assert len(buttons) == 3
+    assert all(button.isEnabled() for button in buttons)
+    buttons[-1].click()
+    assert dialog.output.text() == str(output)
+    dialog.confirm.setChecked(True)
+    dialog.run_button.click()
+
+    try:
+        qtbot.waitUntil(started.is_set, timeout=5000)
+        selection = replacement
+        for button in buttons:
+            button.click()
+        assert worker_outputs == [output]
+        assert dialog.output.text() == str(output)
+        assert dialog.root.text() == str(tmp_path)
+        assert dialog.manifest.text() == str(manifest)
+        assert all(not button.isEnabled() for button in buttons)
+        if outcome == "cancel":
+            dialog.cancel_button.click()
+            assert all(not button.isEnabled() for button in buttons)
+    finally:
+        finish.set()
+        qtbot.waitUntil(lambda: dialog.worker is None, timeout=5000)
+
+    assert expected_status in dialog.status.text()
+    assert all(button.isEnabled() for button in buttons)
+    buttons[-1].click()
+    assert dialog.output.text() == str(replacement)
 
 
 def test_benchmark_preserves_failure_diagnostics(tmp_path):

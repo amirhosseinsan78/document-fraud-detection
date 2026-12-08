@@ -1,7 +1,11 @@
 """Plain-text, local investigation snapshots of already displayed evidence."""
 
+import errno
+import os
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 REPORT_VERSION = 1
 
@@ -57,5 +61,32 @@ def save_report(path, report):
     path = Path(path)
     if path.suffix.lower() != ".txt":
         raise ValueError("Choose a .txt report filename.")
-    with path.open("x", encoding="utf-8", newline="\n") as stream:
-        stream.write(report)
+    if os.path.lexists(path):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path)
+
+    stream = NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        newline="\n",
+        dir=path.parent,
+        prefix=".investigation-",
+        suffix=".tmp",
+        delete=False,
+    )
+    staged = Path(stream.name)
+    try:
+        try:
+            stream.write(report)
+        except BaseException:
+            with suppress(OSError):
+                stream.close()
+            raise
+        stream.close()
+        # Publish only a complete report, with an atomic no-replace operation.
+        if os.name == "nt":
+            staged.rename(path)
+        else:
+            path.hardlink_to(staged)
+    finally:
+        with suppress(OSError):
+            staged.unlink(missing_ok=True)
