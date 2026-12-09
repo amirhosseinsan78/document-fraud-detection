@@ -1,4 +1,4 @@
-# تشخیص جعل مدارک
+# EuroID Forensics — تشخیص جعل مدارک
 
 ![Document Fraud Detection — synthetic product concept](docs/assets/project-banner.svg)
 
@@ -6,23 +6,32 @@
 
 هدف این ابزار دسکتاپ، بررسی نشانه‌های جعل در انواع مدارک و دستکاری در عکس‌های مستقل است. اولویت با پاسپورت، کارت هویت، گواهینامه و مجوز اقامت است. قواعد بررسی هر مدرک به کشور صادرکننده و نسخهٔ آن وابسته‌اند. مدارک اثبات نشانی مانند قبض خدمات و صورت‌حساب بانکی نیز در دامنهٔ محصول قرار دارند.
 
-**Status: desktop MVP v0.1 — Indonesia KTP-el pilot, under active development.** The local intake, case review and evidence workflow are implemented. No production authenticity classifier, multi-country release or official issuer verification is available.
+**Status: desktop MVP v0.1 — Indonesia KTP-el WNI pilot. Current phase: engineering QA and scientific validation.** The local intake, case review and evidence workflow are implemented. The pilot does not provide a validated production authenticity classifier, official issuer verification or multi-country support.
+
+[![Windows desktop tests](https://github.com/amirhosseinsan78/document-fraud-detection/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/amirhosseinsan78/document-fraud-detection/actions/workflows/tests.yml)
 
 ## Current capabilities
 
-| Component | Status |
+| Component | Implemented scope |
 | --- | --- |
-| KTP-el intake and admin queue | OCR comparison, correction and resubmission, explicit reviewer decisions; recent-case filtering |
-| File forensics | SHA-256, bounded decoding, metadata, photo quality and optional C2PA verification |
-| OCR | Optional local Tesseract and RapidOCR admin adapter; source-bound comparisons and field-level evidence |
-| Document rules | Versioned KTP-el rule profile, chronology and offline administrative consistency |
-| Image forensics | Optional local DiffNet / TruFor adapters, raw responses and localization maps; verified configuration required |
-| Visual validation | Candidate outline on original photo; no official template verification |
-| Evidence overview | Source, status, observation and limitations across local checks |
-| Investigation report | Read-only preview and explicit local text export |
-| Calibration | Research-only evaluation tools; no validated operational KTP risk profile |
+| Document intake | Country and document selection, original JPEG/PNG upload, revision-bound case workflow |
+| OCR comparison | Local OCR adapters, field-level evidence and reviewer confirmation |
+| Document consistency | Offline KTP-el field and administrative consistency observations |
+| File and provenance checks | Source integrity, metadata, photo quality, local C2PA validation and PNG container health |
+| Classical image forensics | Six exploratory image-analysis methods with diagnostic visualizations where available |
+| AI image forensics | Optional DiffNet and TruFor adapters; experimental scores and localization maps |
+| Visual validation | Candidate document outline for manual inspection |
+| Review interface | Contextual field-level tooltips, outcome indicators and sequential local checks |
+| Evidence overview and reports | Source-bound evidence, explicit limitations, human review and local export |
+| Dataset Lab | Research coverage audits, aggregate validation reports and evaluation results |
 
-See [project roadmap](https://github.com/amirhosseinsan78/document-fraud-detection/issues/12) and [open issues](https://github.com/amirhosseinsan78/document-fraud-detection/issues). The first integrated KTP pilot was merged in [PR #16](https://github.com/amirhosseinsan78/document-fraud-detection/pull/16).
+## Validation status
+
+The integrated development branch passed **362 local automated tests**, Ruff and Git diff checks before merging in [PR #18](https://github.com/amirhosseinsan78/document-fraud-detection/pull/18). The required Windows CI jobs on Python 3.12 and 3.13 also passed. These checks establish engineering behavior, not real-document detection accuracy.
+
+Independent KTP-el validation, calibrated decision support, clean-machine packaging and physical-document authentication remain pending. Experimental signals, successful execution and file health must not be interpreted as proof of authenticity. Final case decisions remain with the authorized reviewer.
+
+See [project roadmap](https://github.com/amirhosseinsan78/document-fraud-detection/issues/12), [open issues](https://github.com/amirhosseinsan78/document-fraud-detection/issues) and [validation notes](docs/validation.md).
 
 ### Architecture and technical guides
 
@@ -31,7 +40,7 @@ flowchart TD
     A[Local document intake] --> B[Verified revision and source image]
     B --> C[File and photo checks]
     B --> D[OCR and document rules]
-    B --> E[Optional image forensic models]
+    B --> E[Classical and optional AI image analysis]
     B --> F[Visual geometry]
     C --> G[Evidence overview]
     D --> G
