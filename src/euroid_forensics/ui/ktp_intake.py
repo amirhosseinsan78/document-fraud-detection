@@ -585,7 +585,7 @@ class KtpIntakeDialog(QDialog):
             self, "Choose NIK-side photo", "", "Images (*.jpg *.jpeg *.png)"
         )
         if filename:
-            self._clear_photo()
+            # Keep the current photo and review until the replacement decodes.
             self._run(partial(_load_attachment, Path(filename)), self._show_photo)
 
     def _clear_photo(self):
@@ -615,6 +615,7 @@ class KtpIntakeDialog(QDialog):
         self.preview.set_asset(asset)
         self.choose.setText("Replace photo")
         self.photo_status.setText(f"Photo loaded  |  {asset.width} x {asset.height} pixels")
+        self.confirm_side.setChecked(False)
         self.confirm_side.setEnabled(True)
         self.remove.setEnabled(True)
 
