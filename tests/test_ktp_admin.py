@@ -1216,3 +1216,37 @@ def test_each_result_row_has_its_own_help(qtbot, saved_case):
         for row in range(table.rowCount()):
             assert not table.item(row, 0).icon().isNull()
             assert table.item(row, col).toolTip() == table.item(row, 0).toolTip()
+
+
+def test_row_help_explanations_are_contextual():
+    from euroid_forensics.ui.status_help import explanation, row_guide
+
+    assert "birth date" in explanation("Document Consistency", "NIK and birth date", "Consistent")
+    assert "recorded sex" in explanation(
+        "Document Consistency", "NIK and recorded sex", "Consistent"
+    )
+    assert explanation("Document Consistency", "NIK format", "Inconsistent") != explanation(
+        "Document Consistency", "Administrative address", "Inconsistent"
+    )
+    assert "Dukcapil" in row_guide("Document Consistency", "NIK registry status", "Not checked")
+    assert "Provisional mismatch" not in row_guide(
+        "Document Consistency", "NIK format", "Consistent"
+    )
+    assert "Provisional mismatch" in row_guide(
+        "Document Consistency", "Administrative address", "Consistent"
+    )
+    assert "full name" in row_guide("OCR Comparison", "Nama lengkap", "Match")
+    assert "No optional value to compare" not in row_guide(
+        "OCR Comparison", "Nama lengkap", "Match"
+    )
+    assert "No optional value to compare" in row_guide("OCR Comparison", "Agama", "Not checked")
+    assert "Not applicable" in row_guide("Image Forensics", "JPEG compression", "Not available")
+    assert "Not applicable" not in row_guide(
+        "Image Forensics", "Error level analysis", "Not available"
+    )
+    assert "Not assessed" in row_guide("File checks", "Card region quality", "Descriptive only")
+    assert explanation("File checks", "Sharpness", "Consider retake") != explanation(
+        "File checks", "Lighting", "Consider retake"
+    )
+    assert "DiffNet" in explanation("AI model results", "DiffNet", "Scored")
+    assert "TruFor" in explanation("AI model results", "TruFor", "Scored")
