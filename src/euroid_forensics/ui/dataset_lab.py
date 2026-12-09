@@ -55,6 +55,7 @@ class DatasetLab(QDialog):
         self.root = QLineEdit()
         self.manifest = QLineEdit()
         self.output = QLineEdit()
+        self._browse_buttons: list[QPushButton] = []
         for label, field, callback in (
             ("Extracted dataset", self.root, self.choose_root),
             ("Reviewed manifest CSV", self.manifest, self.choose_manifest),
@@ -65,6 +66,7 @@ class DatasetLab(QDialog):
             button = QPushButton("Browse…")
             button.clicked.connect(callback)
             row.addWidget(button)
+            self._browse_buttons.append(button)
             form.addRow(label, row)
         self.mode = QComboBox()
         self.mode.addItem("AI model benchmark", "ai")
@@ -119,6 +121,8 @@ class DatasetLab(QDialog):
         self.cancel_button.setEnabled(busy)
         for field in (self.root, self.manifest, self.output):
             field.setReadOnly(busy)
+        for button in self._browse_buttons:
+            button.setEnabled(not busy)
 
     def start(self):
         if self.worker or not self.confirm.isChecked():

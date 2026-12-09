@@ -20,7 +20,7 @@ def test_display_scale_reports_max_not_probability():
     assert summary["coverage"] == 2
 
 
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), -1, 1.1, True, "0.4"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -1, 1.1, 10**400, True, "0.4"])
 def test_invalid_scores_not_counted(value):
     summary = summarize_scores(
         [result("DiffNet", value), result("TruFor", 0.8, source_sha256="wrong")], "source"

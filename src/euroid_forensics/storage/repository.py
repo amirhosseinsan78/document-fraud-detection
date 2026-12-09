@@ -71,7 +71,7 @@ class ReportRepository:
         with closing(self._connect()) as connection:
             row = connection.execute(
                 "SELECT CASE WHEN typeof(payload) = 'text' AND length(CAST(payload AS BLOB)) <= ? "
-                "THEN payload END FROM reports WHERE id = ?",
+                "THEN payload END, created_at FROM reports WHERE id = ?",
                 (MAX_REPORT_BYTES, report_id),
             ).fetchone()
         if not row:
@@ -82,4 +82,7 @@ class ReportRepository:
             report = json.loads(row[0], object_pairs_hook=_json_object)
         except (ValueError, RecursionError) as exc:
             raise InvalidReport("Invalid saved report JSON.") from exc
-        return validate_report(report)
+        report = validate_report(report)
+        if report["id"] != report_id or report["created_at"] != row[1]:
+            raise InvalidReport("Invalid saved report: metadata does not match the history entry.")
+        return report
