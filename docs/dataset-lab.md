@@ -106,3 +106,41 @@ joint research, not a performance result or proof of independent validation.
 Open its JSON in Validation Results to inspect coverage. Existing cache files
 are not changed; no model scores, thresholds or operational profile are exported.
 Previously inspected retained data cannot establish a new independent test.
+
+### Research status — 2026-12-09
+
+The local FantasyID pilot contains 200 manifest entries. The latest coverage
+audit records the following usable outputs. These are execution/coverage
+counts, not counts of correctly classified images.
+
+| Engine / scope | Usable outputs | Expected outputs |
+| --- | ---: | ---: |
+| DiffNet | 200 | 200 |
+| TruFor | 154 | 200 |
+| Paired AI outputs, full manifest | 154 | 200 |
+| Paired AI outputs, classical research cohort | 113 | 140 |
+
+A separate supervised CPU diagnostic returned a usable TruFor output. This
+does not establish CPU/GPU equivalence or resolve the remaining missing
+outputs. Missing results are not negative detections. No new checkpoint,
+operational calibration profile or classifier has been installed.
+
+#### Engineering and scientific acceptance gates
+
+Keep execution reliability separate from model discrimination. Engineering
+acceptance covers source/checkpoint binding, reproducible execution,
+cancellation, explicit failure reporting and preservation of missing results.
+Use synthetic, non-identity fixtures for regression tests.
+
+Scientific acceptance requires authorized data and model usage rights,
+an independent evaluation set with verified labels, a fixed evaluation
+protocol, aggregate uncertainty and coverage reporting, and documented
+limitations. Previously inspected test groups are not independent test data.
+Compare any future candidate to a frozen baseline on an untouched evaluation
+set before making improvement claims. Do not publish individual document
+predictions or private images. No operational identity decision is authorized
+by these research results.
+
+The current integration is a research pilot. The existing model weights are
+unchanged, and independent KTP-el accuracy has not been established. Review
+[model usage restrictions](model-deployment.md) before any further model work.
