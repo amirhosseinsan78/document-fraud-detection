@@ -101,3 +101,32 @@ def test_opacity_does_not_move_image_or_recreate_scene(qtbot):
         assert view.viewer._pixmap is item
         assert view.viewer.transform() == transform
         assert view.viewer.mapToScene(view.viewer.viewport().rect().center()) == center
+
+
+def test_switching_models_keeps_the_selected_comparison_view(qtbot):
+    asset = ImageAsset("synthetic.jpg", "f" * 64, np.zeros((48, 64, 3), dtype=np.uint8))
+    results = [
+        {
+            "model": name,
+            "status": "Experimental result",
+            "source_sha256": asset.sha256,
+            "localization": np.full((48, 64), value),
+        }
+        for name, value in (("DiffNet", 0.25), ("TruFor", 0.75))
+    ]
+    results[1]["confidence_map"] = np.full((48, 64), 0.5)
+    view = ForensicsView()
+    qtbot.addWidget(view)
+    view.set_results(asset, results)
+    view.model.setCurrentIndex(view.model.findData("DiffNet"))
+    assert view.mode.currentData() == "overlay"
+    view.mode.setCurrentIndex(view.mode.findData("localization"))
+    view.model.setCurrentIndex(view.model.findData("TruFor"))
+    assert view.mode.currentData() == "localization"
+    expected = render_map(asset, results[1]["localization"], "localization", 0.5)
+    assert np.array_equal(view.viewer.asset.bgr, expected.bgr)
+
+    view.mode.setCurrentIndex(view.mode.findData("confidence"))
+    view.model.setCurrentIndex(view.model.findData("DiffNet"))
+    assert view.mode.findData("confidence") == -1
+    assert view.mode.currentData() == "overlay"

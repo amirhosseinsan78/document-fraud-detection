@@ -238,7 +238,11 @@ class ForensicsView(QWidget):
         }
         self.risk_note.setStyleSheet(f"color: {colors[level]};" if level in colors else "")
 
-    def _model_changed(self, *_):
+    def _model_changed(self, model_index=None):
+        # Keep the view when comparing engines, but default to Overlay for a new result.
+        previous_mode = (
+            self.mode.currentData() if model_index is not None and self.mode.isEnabled() else None
+        )
         self.mode.blockSignals(True)
         self.mode.clear()
         self.mode.addItem("Original", "original")
@@ -248,7 +252,8 @@ class ForensicsView(QWidget):
             self.mode.addItem("Localization map", "localization")
             if result.get("confidence_map") is not None:
                 self.mode.addItem("Reliability map", "confidence")
-            self.mode.setCurrentIndex(1)
+            previous_index = self.mode.findData(previous_mode)
+            self.mode.setCurrentIndex(previous_index if previous_index >= 0 else 1)
         self.mode.blockSignals(False)
         self.mode.setEnabled(self.mode.count() > 1)
         self.refresh()
