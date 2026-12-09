@@ -103,21 +103,21 @@ from euroid_forensics.ui.worker import Worker
 OCR_MARKS = {
     MATCH: ReviewMark.PASS,
     FORMAT_MATCH: ReviewMark.PASS,
-    MISMATCH: ReviewMark.RISK,
-    OCR_ONLY: ReviewMark.PASS,
+    MISMATCH: ReviewMark.REVIEW,
+    OCR_ONLY: ReviewMark.COMPLETE,
     UNCERTAIN: ReviewMark.REVIEW,
 }
 CONSISTENCY_MARKS = {
     CONSISTENT: ReviewMark.PASS,
-    INCONSISTENT: ReviewMark.RISK,
+    INCONSISTENT: ReviewMark.REVIEW,
     REVIEW: ReviewMark.REVIEW,
     "Provisional mismatch": ReviewMark.REVIEW,
 }
 MODEL_RISK_MARKS = {
-    "Low": ReviewMark.PASS,
-    "Medium": ReviewMark.RISK,
-    "High": ReviewMark.RISK,
-    "Critical": ReviewMark.RISK,
+    "Low": ReviewMark.COMPLETE,
+    "Medium": ReviewMark.REVIEW,
+    "High": ReviewMark.REVIEW,
+    "Critical": ReviewMark.REVIEW,
 }
 
 
@@ -212,7 +212,7 @@ class CaseReviewDialog(QDialog):
         self.case_header.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         box.addWidget(self.case_header)
         legend = QLabel(
-            "✓ Local check passed  ·  i Completed / limited  ·  × Risk or discrepancy  ·  ! Needs review  ·  "
+            "✓ Local check passed  ·  ! Completed / limited  ·  × Risk or discrepancy  ·  ! Needs review  ·  "
             "- Informational or not checked"
         )
         legend.setWordWrap(True)
@@ -379,8 +379,8 @@ class CaseReviewDialog(QDialog):
         self.classical_note.setWordWrap(True)
         classical_layout.addWidget(self.classical_note)
         measurement_legend = QLabel(
-            "Blue check: measurement completed | Amber cross: measurement unavailable | "
-            "Dash: not applicable. These are execution indicators, not authenticity decisions."
+            "Amber warning: descriptive or unavailable measurement | "
+            "Dash: not applicable. No validated authenticity result."
         )
         measurement_legend.setWordWrap(True)
         classical_layout.addWidget(measurement_legend)
@@ -871,7 +871,7 @@ class CaseReviewDialog(QDialog):
                         self._tab_marks[tab]
                         if tab is not None
                         else {
-                            "Consider retake": ReviewMark.RISK,
+                            "Consider retake": ReviewMark.REVIEW,
                             "Pilot checks available": ReviewMark.PASS,
                             "Experimental result": ReviewMark.COMPLETE,
                             "Descriptive only": ReviewMark.COMPLETE,
@@ -1664,8 +1664,10 @@ class CaseReviewDialog(QDialog):
             _, status, _ = check
             annotation = priority or neutral_annotations.get(status, "Informational")
             mark = ReviewMark.INFO
-            if priority:
+            if priority in {"Integrity blocked", "Replacement needed"}:
                 mark = ReviewMark.RISK
+            elif priority:
+                mark = ReviewMark.REVIEW
             elif annotation == "No alert":
                 mark = ReviewMark.PASS
             for col, value in enumerate((*check, annotation)):
@@ -1677,8 +1679,10 @@ class CaseReviewDialog(QDialog):
         self.forensics_table.resizeRowsToContents()
         outcomes = {name: status for name, status, _ in checks}
         file_mark = ReviewMark.INFO
-        if summary.priority != "No file alerts":
+        if summary.priority in {"Integrity blocked", "Replacement needed"}:
             file_mark = ReviewMark.RISK
+        elif summary.priority != "No file alerts":
+            file_mark = ReviewMark.REVIEW
         elif checks:
             file_mark = ReviewMark.REVIEW
             if (

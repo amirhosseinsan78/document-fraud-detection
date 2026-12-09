@@ -26,7 +26,7 @@ LABELS = {
 _COLORS = {
     ReviewMark.INFO: ("#596779", "#a4b3c6"),
     ReviewMark.PASS: ("#16794b", "#62d9a1"),
-    ReviewMark.COMPLETE: ("#32658d", "#80b8e5"),
+    ReviewMark.COMPLETE: ("#946200", "#f4cb75"),
     ReviewMark.REVIEW: ("#946200", "#f4cb75"),
     ReviewMark.RISK: ("#b42318", "#ff8888"),
 }
@@ -34,7 +34,7 @@ _COLORS = {
 _STROKES = {
     ReviewMark.INFO: ((5, 8, 11, 8),),
     ReviewMark.PASS: ((3, 8, 6, 11), (6, 11, 13, 4)),
-    ReviewMark.COMPLETE: ((8, 3, 8, 4), (8, 7, 8, 13)),
+    ReviewMark.COMPLETE: ((8, 3, 8, 9), (8, 12, 8, 13)),
     ReviewMark.REVIEW: ((8, 3, 8, 9), (8, 12, 8, 13)),
     ReviewMark.RISK: ((4, 4, 12, 12), (12, 4, 4, 12)),
 }
@@ -66,15 +66,13 @@ def mark_item(table, item, mark):
 
 
 def mark_measurement_item(table, item, status):
-    """Execution indicators, deliberately distinct from authenticity review marks."""
-    mark, shape, label = {
+    """A completed descriptive measurement still needs human interpretation."""
+    mark, label = {
         "Descriptive only": (
             ReviewMark.COMPLETE,
-            ReviewMark.PASS,
             "Measurement completed; no authenticity conclusion",
         ),
         "Not applicable": (
-            ReviewMark.INFO,
             ReviewMark.INFO,
             "Measurement not applicable",
         ),
@@ -82,10 +80,8 @@ def mark_measurement_item(table, item, status):
         status,
         (
             ReviewMark.REVIEW,
-            ReviewMark.RISK,
             "Measurement unavailable; needs review",
         ),
     )
-    dark = table.palette().base().color().lightness() < 128
-    item.setIcon(_icon(mark, dark, shape))
+    mark_item(table, item, mark)
     item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, label)

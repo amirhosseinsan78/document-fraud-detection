@@ -347,8 +347,8 @@ def test_admin_shows_highest_alert_and_each_reason_after_reopening(qtbot, saved_
 
     for panel in (dialog, reopened):
         assert panel.file_summary.text() == "High provenance alert · C2PA: Invalid signature"
-        assert tab_mark(panel, panel.file_tab) == "Risk or discrepancy"
-        assert tab_mark(panel, panel.evidence_tab) == "Risk or discrepancy"
+        assert tab_mark(panel, panel.file_tab) == "Needs review"
+        assert tab_mark(panel, panel.evidence_tab) == "Needs review"
         assert "ask for the original photo" in panel.file_note.text()
         for name, priority, reason in (
             ("Signed provenance (C2PA)", "High provenance alert", "Signed content differs."),
@@ -356,7 +356,7 @@ def test_admin_shows_highest_alert_and_each_reason_after_reopening(qtbot, saved_
             ("Contrast", "Photo quality review", "may blend into the card"),
         ):
             [match] = panel.forensics_table.findItems(name, Qt.MatchFlag.MatchExactly)
-            assert row_mark(panel.forensics_table, name) == "Risk or discrepancy"
+            assert row_mark(panel.forensics_table, name) == "Needs review"
             assert priority == panel.forensics_table.item(match.row(), 3).text()
             assert reason in panel.forensics_table.item(match.row(), 2).text()
         assert panel.actions.findData(APPROVED) >= 0
@@ -447,9 +447,9 @@ def test_document_consistency_follows_the_selected_ocr_source(qtbot, saved_case)
     assert "Provinsi" in table.item(address_row, 2).text()
     assert dialog.consistency_note.text().startswith("Admin OCR")
     assert tab_mark(dialog, dialog.consistency_tab) == "Needs review"
-    assert tab_mark(dialog, dialog.ocr_tab) == "Risk or discrepancy"
-    assert row_mark(dialog.form, "Nama lengkap", 3) == "Risk or discrepancy"
-    assert row_mark(dialog.evidence_table, "OCR comparison", 2) == "Risk or discrepancy"
+    assert tab_mark(dialog, dialog.ocr_tab) == "Needs review"
+    assert row_mark(dialog.form, "Nama lengkap", 3) == "Needs review"
+    assert row_mark(dialog.evidence_table, "OCR comparison", 2) == "Needs review"
 
     dialog.result_source.setCurrentIndex(dialog.result_source.findData("submission"))
     assert table.item(address_row, 1).text() == "Consistent"
@@ -539,9 +539,9 @@ def test_accepted_ocr_marks_survive_rerun_and_reopen(qtbot, saved_case, monkeypa
     qtbot.addWidget(reopened)
     qtbot.waitUntil(lambda: reopened.worker is None)
     for panel in (dialog, reopened):
-        assert tab_mark(panel, panel.ocr_tab) == "Local check passed"
+        assert tab_mark(panel, panel.ocr_tab) == "Completed; limited conclusion"
         for field in ("Tempat terbit", "Tanggal terbit"):
-            assert row_mark(panel.form, field, 3) == "Local check passed"
+            assert row_mark(panel.form, field, 3) == "Completed; limited conclusion"
             row = next(
                 i for i in range(panel.form.rowCount()) if panel.form.item(i, 0).text() == field
             )
@@ -589,7 +589,7 @@ def test_evidence_overview_refreshes_and_reopens(qtbot, saved_case):
 
 @pytest.mark.parametrize(
     "level, expected",
-    [("Inconclusive", "Completed; limited conclusion"), ("High", "Risk or discrepancy")],
+    [("Inconclusive", "Completed; limited conclusion"), ("High", "Needs review")],
 )
 def test_ai_mark_follows_calibrated_result_rather_than_raw_score(
     qtbot, saved_case, monkeypatch, level, expected
@@ -667,7 +667,7 @@ def test_preview_active_calibration_on_saved_scores(qtbot, saved_case, monkeypat
     monkeypatch.setattr("euroid_forensics.ui.ktp_admin.assess_local_risk", assess)
     dialog.calibration_button.click()
 
-    assert tab_mark(dialog, dialog.model_tab) == "Local check passed"
+    assert tab_mark(dialog, dialog.model_tab) == "Completed; limited conclusion"
     assert "current profile on saved scores" in dialog.forensics_view.risk_heading.text()
     assert "Risk: Low" in dialog.forensics_view.risk_note.text()
     assert repo.load_review("legacy-case").forensics == saved
