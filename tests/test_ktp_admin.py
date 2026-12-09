@@ -1262,7 +1262,11 @@ def test_classical_rows_distinguish_completion_from_missing_evidence(
     dialog.show()
     qtbot.waitUntil(lambda: dialog.worker is None and dialog._evidence_ready)
     statuses = ("Descriptive only", "Not applicable", "Not available")
-    labels = ("Completed; limited conclusion", "Informational or not checked", "Needs review")
+    labels = (
+        "Measurement completed; no authenticity conclusion",
+        "Measurement not applicable",
+        "Measurement unavailable; needs review",
+    )
     monkeypatch.setattr(
         "euroid_forensics.ui.ktp_admin.validated_rows",
         lambda *_: [
@@ -1284,4 +1288,10 @@ def test_classical_rows_distinguish_completion_from_missing_evidence(
         assert result.text() == status
         assert result.data(Qt.ItemDataRole.AccessibleDescriptionRole) == label
         assert "Current result:" in result.toolTip()
+    from euroid_forensics.ui.review_marks import ReviewMark, status_icon
+
+    table = dialog.classical_table
+    assert table.horizontalHeaderItem(1).text() == "Measurement status"
+    assert table.item(0, 1).icon().cacheKey() != status_icon(table, ReviewMark.PASS).cacheKey()
+    assert table.item(2, 1).icon().cacheKey() != status_icon(table, ReviewMark.RISK).cacheKey()
     assert tab_mark(dialog, dialog.classical_tab) == "Needs review"

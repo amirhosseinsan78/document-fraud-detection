@@ -40,8 +40,8 @@ _STROKES = {
 }
 
 
-@lru_cache(maxsize=8)
-def _icon(mark, dark):
+@lru_cache(maxsize=16)
+def _icon(mark, dark, shape=None):
     pixmap = QPixmap(32, 32)
     pixmap.setDevicePixelRatio(2)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -50,7 +50,7 @@ def _icon(mark, dark):
         pen = QPen(QColor(_COLORS[mark][int(dark)]), 2.2)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
-        for stroke in _STROKES[mark]:
+        for stroke in _STROKES[mark if shape is None else shape]:
             painter.drawLine(*stroke)
     return QIcon(pixmap)
 
@@ -63,3 +63,29 @@ def status_icon(widget, mark):
 def mark_item(table, item, mark):
     item.setIcon(status_icon(table, mark))
     item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, LABELS[mark])
+
+
+def mark_measurement_item(table, item, status):
+    """Execution indicators, deliberately distinct from authenticity review marks."""
+    mark, shape, label = {
+        "Descriptive only": (
+            ReviewMark.COMPLETE,
+            ReviewMark.PASS,
+            "Measurement completed; no authenticity conclusion",
+        ),
+        "Not applicable": (
+            ReviewMark.INFO,
+            ReviewMark.INFO,
+            "Measurement not applicable",
+        ),
+    }.get(
+        status,
+        (
+            ReviewMark.REVIEW,
+            ReviewMark.RISK,
+            "Measurement unavailable; needs review",
+        ),
+    )
+    dark = table.palette().base().color().lightness() < 128
+    item.setIcon(_icon(mark, dark, shape))
+    item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, label)

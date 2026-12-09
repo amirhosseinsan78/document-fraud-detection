@@ -90,7 +90,13 @@ from euroid_forensics.ui.resizable import (
     dialog_workspace,
     scrollable_workspace,
 )
-from euroid_forensics.ui.review_marks import LABELS, ReviewMark, mark_item, status_icon
+from euroid_forensics.ui.review_marks import (
+    LABELS,
+    ReviewMark,
+    mark_item,
+    mark_measurement_item,
+    status_icon,
+)
 from euroid_forensics.ui.status_help import apply_label_help, apply_row_help
 from euroid_forensics.ui.worker import Worker
 
@@ -372,6 +378,12 @@ class CaseReviewDialog(QDialog):
         )
         self.classical_note.setWordWrap(True)
         classical_layout.addWidget(self.classical_note)
+        measurement_legend = QLabel(
+            "Blue check: measurement completed | Amber cross: measurement unavailable | "
+            "Dash: not applicable. These are execution indicators, not authenticity decisions."
+        )
+        measurement_legend.setWordWrap(True)
+        classical_layout.addWidget(measurement_legend)
         classical_actions = QHBoxLayout()
         self.classical_button = QPushButton("Run image analyses")
         self.classical_button.setObjectName("primary")
@@ -388,7 +400,7 @@ class CaseReviewDialog(QDialog):
         self.classical_table = EvidenceTable((0.19, 0.15, 0.33, 0.33))
         self.classical_table.setObjectName("evidenceTable")
         self.classical_table.setHorizontalHeaderLabels(
-            ["Analysis", "Status", "Observation", "Limitation"]
+            ["Analysis", "Measurement status", "Observation", "Limitation"]
         )
         self.classical_table.setWordWrap(True)
         self.classical_table.setAlternatingRowColors(True)
@@ -1583,12 +1595,7 @@ class CaseReviewDialog(QDialog):
                 item = QTableWidgetItem(result[key])
                 item.setToolTip(result[key])
                 if key == "status":
-                    mark = {
-                        "Descriptive only": ReviewMark.COMPLETE,
-                        "Not applicable": ReviewMark.INFO,
-                        "Not available": ReviewMark.REVIEW,
-                    }.get(result[key], ReviewMark.REVIEW)
-                    mark_item(self.classical_table, item, mark)
+                    mark_measurement_item(self.classical_table, item, result[key])
                 self.classical_table.setItem(index, col, item)
             apply_row_help(self.classical_table, index, 1, "Image Forensics")
         self.classical_table.reflow()
