@@ -108,7 +108,11 @@ class ImageView(QGraphicsView):
             self.scale(factor, factor)
 
     def wheelEvent(self, event):
-        self.zoom(1.2 if event.angleDelta().y() > 0 else 1 / 1.2)
+        vertical = event.angleDelta().y() or event.pixelDelta().y()
+        if not vertical:
+            event.ignore()
+            return
+        self.zoom(1.2 if vertical > 0 else 1 / 1.2)
         event.accept()
 
     def resizeEvent(self, event):

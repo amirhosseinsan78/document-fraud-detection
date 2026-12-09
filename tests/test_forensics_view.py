@@ -1,5 +1,8 @@
 import numpy as np
 import pytest
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtWidgets import QApplication
 
 from euroid_forensics.fraud_detection.visualization import render_map
 from euroid_forensics.image_processing.loading import ImageAsset
@@ -101,3 +104,37 @@ def test_opacity_does_not_move_image_or_recreate_scene(qtbot):
         assert view.viewer._pixmap is item
         assert view.viewer.transform() == transform
         assert view.viewer.mapToScene(view.viewer.viewport().rect().center()) == center
+
+
+
+def test_viewer_wheel_zooms_only_for_vertical_movement(qtbot):
+    asset = ImageAsset("synthetic.jpg", "d" * 64, np.zeros((480, 640, 3), dtype=np.uint8))
+    view = ForensicsView()
+    qtbot.addWidget(view)
+    view.resize(1200, 500)
+    view.show()
+    view.set_results(asset, [])
+    viewer = view.viewer
+    viewer.actual_size()
+    qtbot.wait(20)
+
+    def wheel(pixels, angles, phase=Qt.ScrollPhase.ScrollUpdate):
+        viewport = viewer.viewport()
+        position = viewport.rect().center()
+        event = QWheelEvent(
+            QPointF(position),
+            QPointF(viewport.mapToGlobal(position)),
+            QPoint(*pixels),
+            QPoint(*angles),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            phase,
+            False,
+        )
+        QApplication.sendEvent(viewport, event)
+        return viewer.transform().m11()
+
+    assert wheel((24, 0), (120, 0)) == pytest.approx(1)
+    assert wheel((0, 0), (0, 0), Qt.ScrollPhase.ScrollEnd) == pytest.approx(1)
+    assert wheel((0, 24), (0, 0)) == pytest.approx(1.2)
+    assert wheel((0, 0), (0, -120)) == pytest.approx(1)
