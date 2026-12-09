@@ -386,7 +386,6 @@ def apply_row_help(table, row, result_column, section):
     if check is None or result is None:
         return
     name, status = check.text(), result.text()
-    check.setIcon(status_icon(table, ReviewMark.COMPLETE))
     check.setToolTip(row_guide(section, name, status))
     check.setWhatsThis(check.toolTip())
     # Keep the result's existing icon and accessible description intact.

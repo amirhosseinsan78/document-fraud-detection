@@ -1183,7 +1183,8 @@ def test_each_result_row_has_its_own_help(qtbot, saved_case):
     assert table.rowCount() == 6
     for row in range(table.rowCount()):
         check, result = table.item(row, 0), table.item(row, 1)
-        assert not check.icon().isNull()
+        assert check.icon().isNull()
+        assert not result.icon().isNull()
         assert check.text() in check.toolTip()
         assert result.text() + " (current)" in check.toolTip()
         assert check.text() in result.toolTip()
@@ -1214,7 +1215,7 @@ def test_each_result_row_has_its_own_help(qtbot, saved_case):
     for table, col in ((dialog.form, 3), (dialog.evidence_table, 2), (dialog.forensics_table, 1)):
         assert table.rowCount() > 0
         for row in range(table.rowCount()):
-            assert not table.item(row, 0).icon().isNull()
+            assert table.item(row, 0).icon().isNull()
             assert table.item(row, col).toolTip() == table.item(row, 0).toolTip()
 
 
