@@ -1251,3 +1251,37 @@ def test_row_help_explanations_are_contextual():
     )
     assert "DiffNet" in explanation("AI model results", "DiffNet", "Scored")
     assert "TruFor" in explanation("AI model results", "TruFor", "Scored")
+
+
+def test_classical_rows_distinguish_completion_from_missing_evidence(
+    qtbot, saved_case, monkeypatch
+):
+    repo, _, _ = saved_case
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog._evidence_ready)
+    statuses = ("Descriptive only", "Not applicable", "Not available")
+    labels = ("Completed; limited conclusion", "Informational or not checked", "Needs review")
+    monkeypatch.setattr(
+        "euroid_forensics.ui.ktp_admin.validated_rows",
+        lambda *_: [
+            {
+                "tool": f"Test {i}",
+                "status": status,
+                "observation": "Synthetic test",
+                "limitation": "No authenticity verdict",
+            }
+            for i, status in enumerate(statuses)
+        ],
+    )
+    dialog._show_classical({}, restored=True)
+    for row, (status, label) in enumerate(zip(statuses, labels, strict=True)):
+        check = dialog.classical_table.item(row, 0)
+        result = dialog.classical_table.item(row, 1)
+        assert check.icon().isNull()
+        assert not result.icon().isNull()
+        assert result.text() == status
+        assert result.data(Qt.ItemDataRole.AccessibleDescriptionRole) == label
+        assert "Current result:" in result.toolTip()
+    assert tab_mark(dialog, dialog.classical_tab) == "Needs review"

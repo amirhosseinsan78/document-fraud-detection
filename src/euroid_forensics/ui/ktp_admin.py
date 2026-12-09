@@ -1582,6 +1582,13 @@ class CaseReviewDialog(QDialog):
             for col, key in enumerate(("tool", "status", "observation", "limitation")):
                 item = QTableWidgetItem(result[key])
                 item.setToolTip(result[key])
+                if key == "status":
+                    mark = {
+                        "Descriptive only": ReviewMark.COMPLETE,
+                        "Not applicable": ReviewMark.INFO,
+                        "Not available": ReviewMark.REVIEW,
+                    }.get(result[key], ReviewMark.REVIEW)
+                    mark_item(self.classical_table, item, mark)
                 self.classical_table.setItem(index, col, item)
             apply_row_help(self.classical_table, index, 1, "Image Forensics")
         self.classical_table.reflow()
