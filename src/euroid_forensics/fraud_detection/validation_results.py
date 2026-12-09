@@ -52,17 +52,21 @@ def metric_cells(metric, totals=None):
 
 
 def parse_joint_coverage(report):
-    require(report.get("analysis_version") == 1)
+    version = report.get("analysis_version")
+    require(type(version) is int and version in (1, 2))
     parts = report.get("partitions")
     names = ("train", "validation", "retained", "excluded")
+    if version == 2:
+        names += ("unused_development", "unused_retained")
     require(isinstance(parts, dict) and set(parts) == set(names))
     coverage, rows = [], []
     ready = True
+    cohort_n = cohort_paired = all_n = all_paired = 0
     for name in names:
         part = parts[name]
         require(isinstance(part, dict))
         n, paired = count(part.get("attempted")), count(part.get("paired"))
-        require(0 < n and paired <= n)
+        require(paired <= n and (n > 0 or name.startswith("unused_")))
         engines = part.get("engines")
         require(isinstance(engines, dict) and set(engines) == {"DiffNet", "TruFor"})
         for engine in ("DiffNet", "TruFor"):
@@ -85,9 +89,21 @@ def parse_joint_coverage(report):
                 )
             )
         require(paired >= max(0, sum(engines[e]["valid"] for e in engines) - n))
-        coverage.append(f"{name.title()}: {paired}/{n} paired AI results.")
-        if name != "excluded":
+        display = name.replace("_", " ").title()
+        coverage.append(f"{display}: {paired}/{n} paired AI results.")
+        all_n += n
+        all_paired += paired
+        if name in ("train", "validation", "retained"):
+            cohort_n += n
+            cohort_paired += paired
             ready = ready and paired == n
+    require(all_n <= 200)
+    coverage.insert(
+        0,
+        f"Research cohort: {cohort_paired}/{cohort_n} paired; {cohort_n - cohort_paired} unresolved.",
+    )
+    scope_label = "Full manifest" if version == 2 else "Audited partitions (legacy report)"
+    coverage.insert(1, f"{scope_label}: {all_paired}/{all_n} paired.")
     require(report.get("ai_cache_complete") is ready)
     return {
         "note": "FantasyID research only | AI cache coverage. "

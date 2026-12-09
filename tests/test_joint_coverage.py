@@ -95,3 +95,30 @@ def test_viewer_coverage_and_reset(qtbot, tmp_path):
     assert not widget.open_report(tmp_path / "missing.json")
     assert widget.table.rowCount() == 0
     assert widget.table.horizontalHeaderItem(3).text() == "ROC-AUC"
+
+
+def test_version_two_distinguishes_full_manifest_from_core():
+    raw = sample()
+    raw["analysis_version"] = 2
+    raw["partitions"]["unused_development"] = deepcopy(raw["partitions"]["train"])
+    raw["partitions"]["unused_retained"] = {
+        "attempted": 0,
+        "paired": 0,
+        "engines": {
+            e: dict.fromkeys(("valid", "missing", "invalid", "unscored"), 0)
+            for e in ("DiffNet", "TruFor")
+        },
+    }
+    data = parse_report(raw)
+    assert data["coverage"][0] == "Research cohort: 0/60 paired; 60 unresolved."
+    assert data["coverage"][1] == "Full manifest: 0/100 paired."
+    assert len(data["rows"]) == 12
+    assert "blocked" in data["note"]
+    assert "Audited partitions (legacy report)" in parse_report(sample())["coverage"][1]
+
+
+def test_version_two_rejects_incomplete_partition_list():
+    raw = sample()
+    raw["analysis_version"] = 2
+    with pytest.raises(ValueError):
+        parse_report(raw)

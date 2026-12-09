@@ -12,7 +12,7 @@ from euroid_forensics.fraud_detection.dataset_lab import _valid_result, read_man
 from euroid_forensics.image_processing.loading import read_image_bytes
 
 ENGINES = ("DiffNet", "TruFor")
-SPLITS = ("train", "validation", "retained", "excluded")
+SPLITS = ("train", "validation", "retained", "excluded", "unused_development", "unused_retained")
 SCOPE = "FantasyID research only"
 LIMIT = 64_000
 
@@ -73,7 +73,17 @@ def audit(root, development, retained, diffnet_dir, trufor_dir):
     meta = {e: read_json(d / "run.json") for e, d in paths.items()}
     for e in ENGINES:
         check_metadata(meta[e], e, manifests)
-    parts = split_records(read_manifest(root, development), read_manifest(root, retained))
+    dev_rows, retained_rows = read_manifest(root, development), read_manifest(root, retained)
+    core = split_records(dev_rows, retained_rows)
+    used = {r[1] for part in core for r in part}
+    all_groups = [r[1] for r in dev_rows + retained_rows]
+    if len(all_groups) != len(set(all_groups)):
+        raise ValueError("Duplicate source groups in manifests.")
+    parts = (
+        *core,
+        [r for r in dev_rows if r[1] not in used],
+        [r for r in retained_rows if r[1] not in used],
+    )
     seen = set()
     reports = {}
     for name, rows in zip(SPLITS, parts, strict=True):
@@ -92,7 +102,9 @@ def audit(root, development, retained, diffnet_dir, trufor_dir):
                     group=group,
                     source=source,
                     label=label,
-                    split="development" if name in ("train", "validation") else "heldout",
+                    split="development"
+                    if name in ("train", "validation", "unused_development")
+                    else "heldout",
                 )
                 for e in ENGINES
             }
@@ -113,7 +125,7 @@ def audit(root, development, retained, diffnet_dir, trufor_dir):
     return {
         "kind": "joint_cache_coverage",
         "scope": SCOPE,
-        "analysis_version": 1,
+        "analysis_version": 2,
         "partitions": reports,
         "ai_cache_complete": ready,
         "limitations": "AI cache audit only. Classical outputs and joint performance not evaluated. Prior retained samples have been inspected. No operational profile.",
