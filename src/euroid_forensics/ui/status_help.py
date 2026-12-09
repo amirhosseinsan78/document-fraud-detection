@@ -63,114 +63,145 @@ STATUS_HELP = {
     "Informational": "The observation is provided for context, not a verdict.",
     "Unverified": "Verification was not completed.",
 }
-GROUPS = {
-    "Document Preview": ("Verified snapshot", "Unavailable / integrity review", "Not checked"),
-    "OCR Comparison": (
-        "Match",
-        "Match (format only)",
-        "Mismatch",
-        "Accepted OCR reading",
-        "Needs manual review",
-        "No value detected",
-        "No optional value to compare",
-        "Not checked",
-    ),
-    "Document Consistency": (
-        "Consistent",
-        "Inconsistent",
-        "Provisional mismatch",
-        "Needs manual review",
-        "Not checked",
-    ),
-    "File checks": (
-        "Consistent",
-        "Readable",
-        "Observed",
-        "Present",
-        "Within pilot range",
-        "Consider retake",
-        "Review",
-        "Descriptive only",
-        "Not available",
-        "Unsigned",
-        "Valid signature",
-        "Signer untrusted",
-        "Invalid signature",
-        "Not verified",
-        "Not run",
-    ),
-    "Image Forensics": ("Descriptive only", "Not applicable", "Not available"),
-    "AI model results": (
-        "Scored",
-        "Invalid score",
-        "Not configured",
-        "Not completed",
-        "Inconclusive",
-        "Not assessed",
-        "Low",
-        "Medium",
-        "High",
-        "Critical",
-    ),
-    "Visual validation": ("Candidate only", "No candidate", "Not available", "Not assessed"),
-    "Evidence Overview": (
-        "Verified snapshot",
-        "Unavailable / integrity review",
-        "No file alerts",
-        "Incomplete / refresh required",
-        "Integrity blocked",
-        "High provenance alert",
-        "Replacement needed",
-        "Provenance review",
-        "Photo quality review",
-        "Consider retake",
-        "Pilot checks available",
-        "Not assessed / incomplete",
-        "Not assessed",
-        "Review findings",
-        "Source mismatch",
-        "Differences to review",
-        "Observations available",
-        "Experimental result",
-        "Descriptive only",
-        "Candidate only",
-        "No candidate",
-        "Not available",
-        "Not checked",
-    ),
+
+# These are presentation labels, not decision rules.
+ROW_STATES = {
+    "Document Consistency": {
+        "NIK registry status": ("Not checked",),
+        "Administrative address": (
+            "Consistent",
+            "Inconsistent",
+            "Provisional mismatch",
+            "Needs manual review",
+        ),
+        "*": ("Consistent", "Inconsistent", "Needs manual review"),
+    },
+    "File checks": {
+        "Signed provenance (C2PA)": (
+            "Unsigned",
+            "Valid signature",
+            "Signer untrusted",
+            "Invalid signature",
+            "Not verified",
+            "Not run",
+        ),
+        "Stored file integrity": ("Consistent", "Review"),
+        "File size": ("Review",),
+        "Stored photo": ("Review",),
+        "File format": ("Observed",),
+        "File structure": ("Readable", "Review"),
+        "EXIF metadata": ("Present", "Not available"),
+        "Image orientation": ("Observed", "Not available"),
+        "Capture time": ("Observed", "Not available"),
+        "Software metadata": ("Observed", "Not available"),
+        "Sharpness": ("Within pilot range", "Consider retake"),
+        "Lighting": ("Within pilot range", "Consider retake"),
+        "Contrast": ("Within pilot range", "Consider retake"),
+        "Card region quality": ("Descriptive only", "Not available"),
+    },
+    "OCR Comparison": {
+        "*": (
+            "Match",
+            "Match (format only)",
+            "Mismatch",
+            "Accepted OCR reading",
+            "Needs manual review",
+            "No value detected",
+            "No optional value to compare",
+            "Not checked",
+        ),
+    },
+    "Image Forensics": {"*": ("Descriptive only", "Not applicable", "Not available")},
+    "AI model results": {"*": ("Scored", "Invalid score", "Not configured", "Not completed")},
+    "Evidence Overview": {
+        "Upload snapshot": ("Verified snapshot", "Unavailable / integrity review"),
+        "File and provenance": (
+            "No file alerts",
+            "Incomplete / refresh required",
+            "Integrity blocked",
+            "High provenance alert",
+            "Replacement needed",
+            "Provenance review",
+            "Photo quality review",
+            "Not available",
+        ),
+        "Photo quality": ("Consider retake", "Pilot checks available", "Not assessed / incomplete"),
+        "Card region quality": ("Descriptive only", "Not available", "Not assessed"),
+        "Classical image analysis": ("Review findings", "Not available"),
+        "OCR comparison": (
+            "Source mismatch",
+            "Differences to review",
+            "Observations available",
+            "Not available",
+        ),
+        "Document consistency": ("Review findings", "Observations available", "Not available"),
+        "DiffNet": ("Experimental result", "Not available"),
+        "TruFor": ("Experimental result", "Not available"),
+        "Model comparison": ("Descriptive only", "Not available"),
+        "Visual validation": ("Candidate only", "No candidate", "Not available"),
+        "Official verification": ("Not checked",),
+    },
+    "Document Preview": {
+        "*": ("Verified snapshot", "Unavailable / integrity review", "Not checked")
+    },
+    "Visual validation": {"*": ("Candidate only", "No candidate", "Not available")},
 }
 LIMIT = "Local evidence only. No status alone proves document authenticity."
 
 
-def guide(section):
-    statuses = GROUPS[section]
+def explanation(status):
+    return STATUS_HELP.get(status, "See the recorded observation and limitations.")
+
+
+def row_guide(section, name, current):
+    mapping = ROW_STATES.get(section, {})
+    possible = mapping.get(name, mapping.get("*", ()))
+    # Preserve unknown/legacy observed labels without inventing alternative results.
+    states = tuple(dict.fromkeys((*possible, current)))
+    lines = []
+    for state in states:
+        label = escape(state)
+        if state == current:
+            label += " (current)"
+        lines.append("<b>" + label + "</b>: " + escape(explanation(state)))
     return (
         "<b>"
-        + escape(section)
-        + " — possible results</b><br>"
-        + "<br>".join("<b>" + escape(s) + "</b>: " + escape(STATUS_HELP[s]) for s in statuses)
+        + escape(name)
+        + " - possible results</b><br>"
+        + "<br>".join(lines)
         + "<br><br>"
         + escape(LIMIT)
     )
 
 
-def result_tip(status, detail=""):
-    explanation = STATUS_HELP.get(
-        status, "See the recorded observation and limitations for this result."
-    )
+def result_tip(name, status):
     return (
         "<b>"
+        + escape(name)
+        + ": "
         + escape(status)
         + "</b><br>"
-        + escape(explanation)
-        + ("<br><br><b>Recorded context:</b> " + escape(detail) if detail else "")
+        + escape(explanation(status))
         + "<br><br>"
         + escape(LIMIT)
     )
 
 
-def header_help(table, column, section):
-    item = table.horizontalHeaderItem(column)
-    item.setIcon(status_icon(table, ReviewMark.COMPLETE))
-    item.setToolTip(guide(section))
-    item.setWhatsThis(guide(section))
+def apply_row_help(table, row, result_column, section):
+    check = table.item(row, 0)
+    result = table.item(row, result_column)
+    if check is None or result is None:
+        return
+    name, status = check.text(), result.text()
+    check.setIcon(status_icon(table, ReviewMark.COMPLETE))
+    check.setToolTip(row_guide(section, name, status))
+    check.setWhatsThis(check.toolTip())
+    # Keep the result's existing icon and accessible description intact.
+    result.setToolTip(result_tip(name, status))
+
+
+def apply_label_help(icon, label, section, name, status):
+    icon.setPixmap(status_icon(icon, ReviewMark.COMPLETE).pixmap(16, 16))
+    icon.setToolTip(row_guide(section, name, status))
+    icon.setAccessibleName(name + " possible results")
+    label.setToolTip(result_tip(name, status))

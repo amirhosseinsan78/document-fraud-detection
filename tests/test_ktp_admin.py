@@ -1171,39 +1171,40 @@ def test_classical_diagnostic_map_restored(qtbot, saved_case):
     assert not reopened.classical_map_button.isEnabled()
 
 
-def test_status_help_all_review_tabs(qtbot, saved_case):
-    from euroid_forensics.ui.status_help import GROUPS, guide, result_tip
-
+def test_each_result_row_has_its_own_help(qtbot, saved_case):
     repo, _, _ = saved_case
     dialog = CaseReviewDialog(repo, "legacy-case")
     qtbot.addWidget(dialog)
     dialog.show()
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.card.asset is not None)
-    assert set(GROUPS) == {dialog.tabs.tabText(i) for i in range(dialog.tabs.count())}
-    for index in range(dialog.tabs.count()):
-        dialog.tabs.setCurrentIndex(index)
-        assert dialog.status_help.toolTip() == guide(dialog.tabs.tabText(index))
-    for table, col, section in (
-        (dialog.form, 3, "OCR Comparison"),
-        (dialog.consistency_table, 1, "Document Consistency"),
-        (dialog.forensics_table, 1, "File checks"),
-        (dialog.classical_table, 1, "Image Forensics"),
-        (dialog.model_table, 1, "AI model results"),
-        (dialog.evidence_table, 2, "Evidence Overview"),
-    ):
-        header = table.horizontalHeaderItem(col)
-        assert not header.icon().isNull()
-        assert header.toolTip() == guide(section)
-    assert "Local evidence only" in dialog.consistency_table.item(0, 1).toolTip()
-    assert "Recorded context:" in dialog.consistency_table.item(0, 1).toolTip()
-    assert "issuance is not verified" in dialog.card.toolTip()
-    assert "Local evidence only" in dialog.visual_note.toolTip()
-    assert "&lt;script&gt;" in result_tip("Review", "<script>")
-    assert "<script>" not in result_tip("Review", "<script>")
+    assert not hasattr(dialog, "status_help")
+    table = dialog.consistency_table
+    assert table.horizontalHeaderItem(1).icon().isNull()
+    assert table.rowCount() == 6
+    for row in range(table.rowCount()):
+        check, result = table.item(row, 0), table.item(row, 1)
+        assert not check.icon().isNull()
+        assert check.text() in check.toolTip()
+        assert result.text() + " (current)" in check.toolTip()
+        assert check.text() in result.toolTip()
+        assert "possible results" not in result.toolTip()
+    [registry] = table.findItems("NIK registry status", Qt.MatchFlag.MatchExactly)
+    assert "Not checked (current)" in registry.toolTip()
+    assert "Consistent" not in registry.toolTip()
+    assert not dialog.preview_help.pixmap().isNull()
+    assert not dialog.visual_help.pixmap().isNull()
     dialog.tabs.setCurrentWidget(dialog.file_tab)
     dialog.forensics_button.click()
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 0)
-    [item] = dialog.forensics_table.findItems("Signed provenance (C2PA)", Qt.MatchFlag.MatchExactly)
-    result = dialog.forensics_table.item(item.row(), 1)
-    assert result.text() == "Unsigned"
-    assert "not evidence of forgery" in result.toolTip()
+    [check] = dialog.forensics_table.findItems(
+        "Signed provenance (C2PA)", Qt.MatchFlag.MatchExactly
+    )
+    assert "Unsigned (current)" in check.toolTip()
+    assert "Valid signature" in check.toolTip()
+    assert "Within pilot range" not in check.toolTip()
+    assert "not evidence of forgery" in dialog.forensics_table.item(check.row(), 1).toolTip()
+    for table, col in ((dialog.form, 3), (dialog.evidence_table, 2), (dialog.forensics_table, 1)):
+        assert table.rowCount() > 0
+        for row in range(table.rowCount()):
+            assert not table.item(row, 0).icon().isNull()
+            assert table.item(row, col).toolTip()
