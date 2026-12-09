@@ -156,34 +156,29 @@ def explanation(status):
 def row_guide(section, name, current):
     mapping = ROW_STATES.get(section, {})
     possible = mapping.get(name, mapping.get("*", ()))
-    # Preserve unknown/legacy observed labels without inventing alternative results.
     states = tuple(dict.fromkeys((*possible, current)))
     lines = []
     for state in states:
         label = escape(state)
         if state == current:
-            label += " (current)"
-        lines.append("<b>" + label + "</b>: " + escape(explanation(state)))
+            label = '<b>&#9658; ' + label + " (current)</b>"
+        else:
+            label = "<b>" + label + "</b>"
+        lines.append(label + ": " + escape(explanation(state)))
     return (
-        "<b>"
+        '<div style="white-space:normal;max-width:420px;">'
+        + "<b>"
         + escape(name)
-        + " - possible results</b><br>"
-        + "<br>".join(lines)
-        + "<br><br>"
-        + escape(LIMIT)
-    )
-
-
-def result_tip(name, status):
-    return (
-        "<b>"
-        + escape(name)
-        + ": "
-        + escape(status)
         + "</b><br>"
-        + escape(explanation(status))
-        + "<br><br>"
+        + "<b>Current result: "
+        + escape(current)
+        + "</b><br>"
+        + escape(explanation(current))
+        + "<hr><b>All possible results</b><br>"
+        + "<br>".join(lines)
+        + "<hr>"
         + escape(LIMIT)
+        + "</div>"
     )
 
 
@@ -197,11 +192,11 @@ def apply_row_help(table, row, result_column, section):
     check.setToolTip(row_guide(section, name, status))
     check.setWhatsThis(check.toolTip())
     # Keep the result's existing icon and accessible description intact.
-    result.setToolTip(result_tip(name, status))
+    result.setToolTip(check.toolTip())
 
 
 def apply_label_help(icon, label, section, name, status):
     icon.setPixmap(status_icon(icon, ReviewMark.COMPLETE).pixmap(16, 16))
     icon.setToolTip(row_guide(section, name, status))
     icon.setAccessibleName(name + " possible results")
-    label.setToolTip(result_tip(name, status))
+    label.setToolTip(icon.toolTip())
