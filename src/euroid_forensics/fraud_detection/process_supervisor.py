@@ -73,6 +73,19 @@ def _kill(process):
     process.wait(timeout=10)
 
 
+def _control_action(value):
+    action, separator, sequence = value.partition(":")
+    if (
+        not separator
+        or action not in {"run", "pause", "cancel"}
+        or not sequence
+        or not sequence.isascii()
+        or not sequence.isdecimal()
+    ):
+        return None
+    return action
+
+
 def supervise(folder, args):
     if os.name == "nt":
         import psutil  # noqa: F401 -- fail before starting if unavailable
@@ -86,7 +99,7 @@ def supervise(folder, args):
     if timeout is not None and not 1 <= timeout <= 1800:
         raise ValueError("Invalid active timeout.")
     last = control.read_text(encoding="ascii")
-    if last.startswith("cancel:"):
+    if _control_action(last) not in {"run", "pause"}:
         return 125
     process = subprocess.Popen([sys.executable, *args], start_new_session=os.name != "nt")
     paused = False
@@ -106,8 +119,8 @@ def supervise(folder, args):
             if command != last:
                 last_update = now
                 last = command
-            requested = last.split(":", 1)[0]
-            if requested == "cancel" or now - last_update > 20:
+            requested = _control_action(last)
+            if requested in {None, "cancel"} or now - last_update > 20:
                 _kill(process)
                 return 125
             if timeout is not None and active >= timeout:

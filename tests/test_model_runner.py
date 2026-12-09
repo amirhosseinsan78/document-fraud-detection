@@ -230,3 +230,46 @@ def test_unlimited_supervisor_preserves_manual_cancel(tmp_path, monkeypatch):
     (tmp_path / "timeout").write_text("unlimited")
     (tmp_path / "control").write_text("cancel:0")
     assert supervisor.supervise(tmp_path, [sys.executable, "-c", "raise RuntimeError()"]) == 125
+
+@pytest.mark.parametrize("command", ["", "resume:1", "run", "run:", "run:-1", "pause:x", "run:1:2"])
+def test_supervisor_rejects_malformed_initial_control(tmp_path, monkeypatch, command):
+    import sys
+
+    from euroid_forensics.fraud_detection import process_supervisor as supervisor
+
+    monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace())
+    (tmp_path / "control").write_text(command, encoding="ascii")
+
+    def unexpected_start(*args, **kwargs):
+        pytest.fail("Malformed commands must not launch a child process.")
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", unexpected_start)
+    assert supervisor.supervise(tmp_path, []) == 125
+
+
+@pytest.mark.parametrize("command", ["run:0", "pause:2", "cancel:42"])
+def test_supervisor_accepts_known_control_actions(command):
+    from euroid_forensics.fraud_detection import process_supervisor as supervisor
+
+    assert supervisor._control_action(command) == command.split(":")[0]
+
+
+def test_supervisor_stops_on_malformed_runtime_control(tmp_path, monkeypatch):
+    import sys
+
+    from euroid_forensics.fraud_detection import process_supervisor as supervisor
+
+    monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace())
+    control = tmp_path / "control"
+    control.write_text("run:0", encoding="ascii")
+    (tmp_path / "timeout").write_text("unlimited", encoding="ascii")
+    stopped = []
+
+    def start(*args, **kwargs):
+        control.write_text("invalid:1", encoding="ascii")
+        return SimpleNamespace(poll=lambda: 125 if stopped else None)
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", start)
+    monkeypatch.setattr(supervisor, "_kill", lambda child: stopped.append(child))
+    assert supervisor.supervise(tmp_path, []) == 125
+    assert len(stopped) == 1
