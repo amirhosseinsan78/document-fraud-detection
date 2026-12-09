@@ -24,6 +24,8 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QTextBrowser,
+    QToolButton,
     QWidget,
 )
 
@@ -91,6 +93,7 @@ from euroid_forensics.ui.resizable import (
     scrollable_workspace,
 )
 from euroid_forensics.ui.review_marks import LABELS, ReviewMark, mark_item, status_icon
+from euroid_forensics.ui.status_help import guide, header_help, result_tip
 from euroid_forensics.ui.worker import Worker
 
 OCR_MARKS = {
@@ -209,7 +212,15 @@ class CaseReviewDialog(QDialog):
             "- Informational or not checked"
         )
         legend.setWordWrap(True)
-        box.addWidget(legend)
+        legend_row = QHBoxLayout()
+        legend_row.addWidget(legend, 1)
+        self.status_help = QToolButton()
+        self.status_help.setIcon(status_icon(self, ReviewMark.COMPLETE))
+        self.status_help.setAccessibleName("Possible results for current tab")
+        self.status_help.setAutoRaise(True)
+        self.status_help.clicked.connect(self._show_status_help)
+        legend_row.addWidget(self.status_help)
+        box.addLayout(legend_row)
 
         self.tabs = QTabWidget()
         self.tabs.setIconSize(QSize(16, 16))
@@ -584,6 +595,17 @@ class CaseReviewDialog(QDialog):
         self.tabs.addTab(self.evidence_tab, "Evidence Overview")
         for index in range(self.tabs.count()):
             self._set_tab_mark(self.tabs.widget(index), ReviewMark.INFO)
+        for table, column, section in (
+            (self.form, 3, "OCR Comparison"),
+            (self.consistency_table, 1, "Document Consistency"),
+            (self.forensics_table, 1, "File checks"),
+            (self.classical_table, 1, "Image Forensics"),
+            (self.model_table, 1, "AI model results"),
+            (self.evidence_table, 2, "Evidence Overview"),
+        ):
+            header_help(table, column, section)
+        self.tabs.currentChanged.connect(self._update_status_help)
+        self._update_status_help()
         self.tabs.currentChanged.connect(self._resize_table_rows)
         self.tabs.currentChanged.connect(self.evidence_table.schedule_reflow)
         self.result_source = QComboBox()
@@ -650,6 +672,22 @@ class CaseReviewDialog(QDialog):
         self.details.hide()
         self.details.setVisible(bool(self.details.text()))
         self._run(self._load, self._show_case)
+
+    def _update_status_help(self, *_):
+        self.status_help.setToolTip(guide(self.tabs.tabText(self.tabs.currentIndex())))
+
+    def _show_status_help(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Possible results")
+        dialog.resize(600, 420)
+        layout = CompactPageLayout(dialog)
+        browser = QTextBrowser(dialog)
+        browser.setHtml(self.status_help.toolTip())
+        layout.addWidget(browser, 1)
+        close = QPushButton("Close")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+        dialog.exec()
 
     def _set_tab_mark(self, tab, mark, detail=""):
         self._tab_marks[tab] = mark
@@ -724,11 +762,13 @@ class CaseReviewDialog(QDialog):
             )
             self.details.setText(reason)
             self.details.show()
+            self.card.setToolTip(result_tip("Unavailable / integrity review"))
             self._set_tab_mark(self.preview_tab, ReviewMark.RISK, reason)
             self._show_file_checks(file_issue)
         else:
             self.card.set_asset(asset)
             self.visual_image.set_asset(asset)
+            self.card.setToolTip(result_tip("Verified snapshot"))
             self._set_tab_mark(self.preview_tab, ReviewMark.PASS, "Stored photo matches and opens.")
         if asset is None:
             self.visual_activity.setText(
@@ -823,6 +863,7 @@ class CaseReviewDialog(QDialog):
                         }.get(finding.status, ReviewMark.INFO)
                     )
                     mark_item(self.evidence_table, item, mark)
+                    item.setToolTip(result_tip(value))
                 self.evidence_table.setItem(row, col, item)
         self.evidence_table.reflow()
         self.evidence_table.schedule_reflow()
@@ -989,6 +1030,7 @@ class CaseReviewDialog(QDialog):
                 )
             elif check.get("reason") and not optional_without_values:
                 result_item.setToolTip(check["reason"])
+            result_item.setToolTip(result_tip(result_item.text(), result_item.toolTip()))
             self.form.setItem(row, 3, result_item)
             for column, score, tip in (
                 (
@@ -1060,6 +1102,7 @@ class CaseReviewDialog(QDialog):
                 item.setToolTip(value)
                 if column == 1:
                     mark_item(self.consistency_table, item, mark)
+                    item.setToolTip(result_tip(value, finding[2]))
                 self.consistency_table.setItem(row, column, item)
         self.consistency_table.resizeRowsToContents()
         self._set_tab_mark(
@@ -1311,6 +1354,7 @@ class CaseReviewDialog(QDialog):
                 item = QTableWidgetItem(value)
                 if col == 1:
                     mark_item(self.model_table, item, mark)
+                    item.setToolTip(result_tip(value))
                 if col == 3:
                     item.setToolTip(result["detail"] if score is not None else detail)
                 self.model_table.setItem(row, col, item)
@@ -1416,6 +1460,7 @@ class CaseReviewDialog(QDialog):
         self._visual_report = report
         status, observation, points = self._visual_description()
         self.visual_note.setText(f"{status} | {observation}")
+        self.visual_note.setToolTip(result_tip(status))
         mark = (
             ReviewMark.REVIEW if status in {"Candidate only", "No candidate"} else ReviewMark.INFO
         )
@@ -1531,7 +1576,7 @@ class CaseReviewDialog(QDialog):
         for index, result in enumerate(rows):
             for col, key in enumerate(("tool", "status", "observation", "limitation")):
                 item = QTableWidgetItem(result[key])
-                item.setToolTip(result[key])
+                item.setToolTip(result_tip(result[key]) if key == "status" else result[key])
                 self.classical_table.setItem(index, col, item)
         self.classical_table.reflow()
         self.classical_table.schedule_reflow()
@@ -1607,6 +1652,7 @@ class CaseReviewDialog(QDialog):
                 item = QTableWidgetItem(value)
                 if col == 1:
                     mark_item(self.forensics_table, item, mark)
+                    item.setToolTip(result_tip(value, check[2]))
                 self.forensics_table.setItem(row, col, item)
         self.forensics_table.resizeRowsToContents()
         outcomes = {name: status for name, status, _ in checks}

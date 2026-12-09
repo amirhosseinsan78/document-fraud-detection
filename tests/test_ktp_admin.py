@@ -1169,3 +1169,41 @@ def test_classical_diagnostic_map_restored(qtbot, saved_case):
     assert reopened._current_classical_grid() is not None
     reopened.classical_table.setCurrentCell(0, 0)
     assert not reopened.classical_map_button.isEnabled()
+
+
+def test_status_help_all_review_tabs(qtbot, saved_case):
+    from euroid_forensics.ui.status_help import GROUPS, guide, result_tip
+
+    repo, _, _ = saved_case
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.card.asset is not None)
+    assert set(GROUPS) == {dialog.tabs.tabText(i) for i in range(dialog.tabs.count())}
+    for index in range(dialog.tabs.count()):
+        dialog.tabs.setCurrentIndex(index)
+        assert dialog.status_help.toolTip() == guide(dialog.tabs.tabText(index))
+    for table, col, section in (
+        (dialog.form, 3, "OCR Comparison"),
+        (dialog.consistency_table, 1, "Document Consistency"),
+        (dialog.forensics_table, 1, "File checks"),
+        (dialog.classical_table, 1, "Image Forensics"),
+        (dialog.model_table, 1, "AI model results"),
+        (dialog.evidence_table, 2, "Evidence Overview"),
+    ):
+        header = table.horizontalHeaderItem(col)
+        assert not header.icon().isNull()
+        assert header.toolTip() == guide(section)
+    assert "Local evidence only" in dialog.consistency_table.item(0, 1).toolTip()
+    assert "Recorded context:" in dialog.consistency_table.item(0, 1).toolTip()
+    assert "issuance is not verified" in dialog.card.toolTip()
+    assert "Local evidence only" in dialog.visual_note.toolTip()
+    assert "&lt;script&gt;" in result_tip("Review", "<script>")
+    assert "<script>" not in result_tip("Review", "<script>")
+    dialog.tabs.setCurrentWidget(dialog.file_tab)
+    dialog.forensics_button.click()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 0)
+    [item] = dialog.forensics_table.findItems("Signed provenance (C2PA)", Qt.MatchFlag.MatchExactly)
+    result = dialog.forensics_table.item(item.row(), 1)
+    assert result.text() == "Unsigned"
+    assert "not evidence of forgery" in result.toolTip()
