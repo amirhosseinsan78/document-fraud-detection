@@ -294,3 +294,38 @@ def test_file_review_reads_v5_binding_mismatch_from_saved_evidence():
     checks = [(C2PA_CHECK, "Invalid signature", BINDING_MISMATCH_EVIDENCE)]
     assert summarize_file_checks(checks, version=5).priority == "High provenance alert"
     assert summarize_file_checks(checks, version=6).priority == "Provenance review"
+
+
+def test_png_container_health_report_is_format_specific():
+    from euroid_forensics.image_processing.png_integrity import PNG_CHECK
+
+    for fmt in ("PNG", "JPEG"):
+        data = image_bytes(fmt)
+        result = inspect_file(data, hashlib.sha256(data).hexdigest())
+        checks = {name: status for name, status, _ in result["checks"]}
+        assert (PNG_CHECK in checks) == (fmt == "PNG")
+        if fmt == "PNG":
+            assert checks[PNG_CHECK] == "Readable"
+        assert result["status"] == "Inconclusive"
+
+
+@pytest.mark.parametrize("damage", ["truncated", "checksum", "trailing"])
+def test_png_container_health_reports_corrupt_synthetic_files(damage):
+    from euroid_forensics.image_processing.png_integrity import PNG_CHECK
+
+    original = image_bytes("PNG")
+    if damage == "truncated":
+        data = original[:-2]
+    elif damage == "checksum":
+        changed = bytearray(original)
+        changed[-1] ^= 1
+        data = bytes(changed)
+    else:
+        data = original + b"test"
+    result = inspect_file(data, hashlib.sha256(data).hexdigest())
+    checks = {name: status for name, status, _ in result["checks"]}
+    assert checks[PNG_CHECK] == "Review"
+    assert checks["File structure"] == "Review"
+    assert checks[C2PA_CHECK] == "Not verified"
+    assert summarize_file_checks(result["checks"]).priority == "Replacement needed"
+    assert result["status"] == "Inconclusive"

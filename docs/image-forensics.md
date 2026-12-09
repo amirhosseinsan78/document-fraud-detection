@@ -152,3 +152,14 @@ Dataset Lab includes a separate **Classical analysis coverage** mode. Its CSV re
 source/group digests, the supplied label, engine version, analysis name and availability
 status. It does not export operational fraud scores, calculate accuracy, or install
 thresholds. Tests use abstract synthetic images; real document accuracy remains unknown.
+
+
+### Format-aware container health
+
+The intake currently supports single-image JPEG and PNG. File checks version 8
+adds a bounded basic PNG container integrity observation on original stored
+bytes. It supplements the existing decoder and container verification.
+A successful check is a file-health observation, not an authenticity verdict.
+An incomplete or invalid container requires review; no source bytes are rewritten.
+JPEG-specific image measurements remain format-specific, and unsupported intake
+formats are not added by this change.

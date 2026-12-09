@@ -91,6 +91,7 @@ ROW_STATES = {
         "Stored photo": ("Review",),
         "File format": ("Observed",),
         "File structure": ("Readable", "Review"),
+        "PNG container integrity": ("Readable", "Review"),
         "EXIF metadata": ("Present", "Not available"),
         "Image orientation": ("Observed", "Not available"),
         "Capture time": ("Observed", "Not available"),
@@ -184,6 +185,10 @@ CONSISTENCY_HELP = {
     },
 }
 FILE_HELP = {
+    "PNG container integrity": {
+        "Readable": "The basic PNG container health check completed without a structural alert. This does not verify image origin or authenticity.",
+        "Review": "The PNG container could not be confirmed structurally healthy. Request a readable original if necessary.",
+    },
     "Stored file integrity": {
         "Consistent": "The stored file matches its recorded upload snapshot.",
         "Review": "The stored file could not be reconciled with its recorded upload snapshot.",
@@ -240,6 +245,7 @@ ROW_SCOPES = {
         "Stored photo": "Availability of the original saved photo.",
         "File format": "Observed image container and dimensions.",
         "File structure": "Whether the image can be decoded and read.",
+        "PNG container integrity": "Basic PNG container integrity; independent of image authenticity.",
         "EXIF metadata": "Presence of embedded camera or image metadata.",
         "Image orientation": "Recorded display orientation, if available.",
         "Capture time": "Recorded capture timestamp; not independently verified.",
