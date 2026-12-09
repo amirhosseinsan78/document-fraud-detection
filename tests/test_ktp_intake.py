@@ -216,3 +216,41 @@ def test_review_layout_has_compact_controls_and_readable_status(qtbot, tmp_path)
         assert dialog.next.isVisible()
         if width >= 980:
             assert dialog.review_table.horizontalScrollBar().maximum() == 0
+
+
+def test_queue_opens_keyboard_selected_case_with_enter(qtbot, tmp_path, monkeypatch):
+    class CaseDialogStub:
+        def __init__(self, repository, case_id, parent):
+            opened.append(case_id)
+
+        def exec(self):
+            pass
+
+        def deleteLater(self):
+            pass
+
+    opened = []
+    repository = CaseRepository(tmp_path / "cases.sqlite3")
+    monkeypatch.setattr(
+        repository,
+        "list_cases",
+        lambda: [
+            ("synthetic-a", "2026-01-01", "KTP", PENDING),
+            ("synthetic-b", "2026-01-01", "KTP", PENDING),
+        ],
+    )
+    monkeypatch.setattr("euroid_forensics.ui.ktp_intake.CaseReviewDialog", CaseDialogStub)
+    dialog = KtpIntakeDialog(repository)
+    qtbot.addWidget(dialog)
+    dialog.tabs.setCurrentIndex(1)
+    dialog.show()
+    dialog.queue.setFocus()
+    qtbot.waitUntil(dialog.queue.hasFocus)
+
+    for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        dialog.queue.setCurrentCell(0, 0)
+        qtbot.keyClick(dialog.queue, Qt.Key.Key_Down)
+        assert dialog.queue.currentRow() == 1
+        qtbot.keyClick(dialog.queue, key)
+        assert opened == ["synthetic-b"]
+        opened.clear()
