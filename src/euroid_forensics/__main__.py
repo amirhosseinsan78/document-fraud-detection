@@ -25,6 +25,7 @@ def main() -> int:
     window = MainWindow(args.db, args.theme)
     window.show()
     if args.demo:
+        window.show_review()
         QTimer.singleShot(0, window.load_demo)
     return app.exec()
 

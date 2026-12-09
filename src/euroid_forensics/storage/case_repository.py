@@ -277,7 +277,7 @@ class CaseRepository:
         self, case: CaseReview, kind: str, report: dict, *, results=(), shape=None
     ) -> None:
         """Save summary and optional quantized visual maps in one transaction."""
-        if kind not in {"file", "models", "visual"}:
+        if kind not in {"file", "models", "visual", "classical"}:
             raise ValueError("Unknown forensic report type.")
         payload = json.dumps(report, ensure_ascii=False, allow_nan=False)
         if len(payload) > 65536:

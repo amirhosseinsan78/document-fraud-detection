@@ -4,6 +4,7 @@ import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from euroid_forensics.fraud_detection.classical import card_region_quality
 from euroid_forensics.fraud_detection.signed_provenance import (
     BINDING_MISMATCH_EVIDENCE,
     C2PA_CHECK,
@@ -18,9 +19,14 @@ from euroid_forensics.image_processing.loading import (
     verify_image_container,
 )
 from euroid_forensics.image_processing.metadata import metadata_checks
+from euroid_forensics.image_processing.png_integrity import (
+    PNG_CHECK,
+    PNG_SIGNATURE,
+    inspect_png_container,
+)
 from euroid_forensics.image_processing.quality import assess_quality
 
-FILE_CHECK_VERSION = 6
+FILE_CHECK_VERSION = 8
 PHOTO_QUALITY_RETAKE = "Consider retake"
 FILE_REVIEW_ORDER = (
     "Integrity blocked",
@@ -30,7 +36,7 @@ FILE_REVIEW_ORDER = (
     "Photo quality review",
 )
 QUALITY_CHECKS = {"Sharpness", "Lighting", "Contrast"}
-REPLACEMENT_CHECKS = {"File size", "Stored photo", "File structure"}
+REPLACEMENT_CHECKS = {"File size", "Stored photo", "File structure", PNG_CHECK}
 
 
 @dataclass(frozen=True)
@@ -101,6 +107,9 @@ def inspect_file(
     )
     if not matches:
         return report
+    png_check = inspect_png_container(data) if data.startswith(PNG_SIGNATURE) else None
+    if png_check is not None:
+        checks.append(png_check)
     try:
         with open_supported_image(data) as image:
             mime_type = "image/jpeg" if image.format == "JPEG" else "image/png"
@@ -111,6 +120,8 @@ def inspect_file(
             metadata = metadata_checks(image)
         # Container verification can check data (such as PNG checksums) that load ignores.
         verify_image_container(data)
+        if png_check is not None and png_check[1] != "Readable":
+            raise ValueError("PNG container did not pass the structural health check.")
         checks.extend(metadata)
         checks.append(("File structure", "Readable", "Container verified and all pixels decoded."))
     except ValueError as exc:
@@ -119,6 +130,7 @@ def inspect_file(
     else:
         if asset is not None and asset.sha256 == digest:
             checks.extend(_photo_quality_checks(asset))
+            checks.append(card_region_quality(asset))
         signature = validate_signed_provenance(data, mime_type)
         checks.append((C2PA_CHECK, signature.status, signature.evidence))
         if signature.binding_mismatch:

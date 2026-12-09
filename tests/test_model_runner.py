@@ -174,3 +174,59 @@ def test_control_file_does_not_hide_unrelated_permission_error(tmp_path, monkeyp
     monkeypatch.setattr(models.os, "replace", fail)
     with pytest.raises(PermissionError):
         models._replace_control_file(tmp_path / "a", tmp_path / "b")
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "expected"),
+    [
+        ("", "CUDA out of memory. Private local path", "GPU memory allocation failed"),
+        (
+            "Traceback (most recent call last)\nRuntimeError: CUDA error: synthetic",
+            "",
+            "CUDA backend execution failed",
+        ),
+        ("", "RuntimeError: CUBLAS_STATUS_EXECUTION_FAILED", "CUDA backend execution failed"),
+        ("", "OSError: The paging file is too small", "host memory allocation failed"),
+        ("Traceback (most recent call last)", "", "upstream exception"),
+        ("", "", "expected output archive"),
+    ],
+)
+def test_trufor_exit_zero_without_output_reports_fixed_reason(
+    monkeypatch, tmp_path, stdout, stderr, expected
+):
+    data = _photo()
+    monkeypatch.setattr(models, "MODELS", ("TruFor",))
+    monkeypatch.setattr(
+        models, "_config", lambda _: (Path("python"), tmp_path, Path("weights"), "a" * 64)
+    )
+    monkeypatch.setattr(
+        models, "_invoke", lambda *a, **kw: SimpleNamespace(stdout=stdout, stderr=stderr)
+    )
+    (result,) = models.run_models(data, hashlib.sha256(data).hexdigest())
+    assert result["status"] == "Not completed"
+    assert expected in result["detail"]
+    assert "Private local path" not in result["detail"]
+    assert "score" not in result
+
+
+def test_explicit_unlimited_requires_supervision(monkeypatch):
+    from threading import Event
+
+    data = _photo()
+    digest = hashlib.sha256(data).hexdigest()
+    with pytest.raises(ValueError, match="supervised"):
+        models.run_models(data, digest, active_timeout=None)
+    monkeypatch.setattr(models, "_config", lambda _: None)
+    results = models.run_models(data, digest, cancel=Event(), pause=Event(), active_timeout=None)
+    assert all(r["status"] == "Not configured" for r in results)
+
+
+def test_unlimited_supervisor_preserves_manual_cancel(tmp_path, monkeypatch):
+    import sys
+
+    from euroid_forensics.fraud_detection import process_supervisor as supervisor
+
+    monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace())
+    (tmp_path / "timeout").write_text("unlimited")
+    (tmp_path / "control").write_text("cancel:0")
+    assert supervisor.supervise(tmp_path, [sys.executable, "-c", "raise RuntimeError()"]) == 125

@@ -10,7 +10,14 @@ from pathlib import Path
 
 from PIL import Image
 
+from euroid_forensics.fraud_detection.classical import (
+    TOOLS,
+    VERSION,
+    inspect_classical,
+    validated_rows,
+)
 from euroid_forensics.fraud_detection.model_runner import MODELS, run_models
+from euroid_forensics.image_processing.loading import decode_image, read_image_bytes
 from euroid_forensics.services import check_cancelled
 
 MAX_SAMPLES = 200
@@ -205,3 +212,49 @@ def summarize_benchmark(rows, *, roc_auc_score=None):
             "auc": auc,
         }
     return report
+
+
+def benchmark_classical(records, output, cancel, progress, pause):
+    """Coverage benchmark only, kept separate from AI score and calibration CSVs."""
+    fields = ("group_sha256", "source_sha256", "label", "analysis_version", "tool", "status")
+    counts = {name: {0: {}, 1: {}} for name in TOOLS}
+    seen = set()
+    with Path(output).open("x", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        for i, (path, group, label) in enumerate(records):
+            check_cancelled(cancel)
+            while pause.is_set():
+                check_cancelled(cancel)
+                progress(int(i * 100 / len(records)), "Paused between images")
+                cancel.wait(0.2)
+            data = read_image_bytes(path)
+            digest = hashlib.sha256(data).hexdigest()
+            if digest in seen:
+                raise ValueError("Duplicate image bytes; revise the independent sample manifest.")
+            seen.add(digest)
+            try:
+                asset = decode_image(data, path.name)
+                results = validated_rows(inspect_classical(data, asset, cancel), digest)
+            except (ValueError, OSError):
+                check_cancelled(cancel)
+                results = []
+            check_cancelled(cancel)
+            statuses = {r["tool"]: r["status"] for r in results}
+            for name in TOOLS:
+                status = statuses.get(name, "Not available")
+                bucket = counts[name][label]
+                bucket[status] = bucket.get(status, 0) + 1
+                writer.writerow(
+                    dict(
+                        group_sha256=group,
+                        source_sha256=digest,
+                        label=label,
+                        analysis_version=VERSION,
+                        tool=name,
+                        status=status,
+                    )
+                )
+            stream.flush()
+            progress(int((i + 1) * 100 / len(records)), f"Completed {i + 1}/{len(records)} images")
+    return {"kind": "classical_coverage", "attempted": len(records), "tools": counts}

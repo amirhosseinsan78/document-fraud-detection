@@ -81,8 +81,9 @@ def supervise(folder, args):
     control = folder / "control"
     status = folder / "status"
     timeout_file = folder / "timeout"
-    timeout = int(timeout_file.read_text(encoding="ascii")) if timeout_file.is_file() else 300
-    if not 1 <= timeout <= 1800:
+    timeout_value = timeout_file.read_text(encoding="ascii") if timeout_file.is_file() else "300"
+    timeout = None if timeout_value == "unlimited" else int(timeout_value)
+    if timeout is not None and not 1 <= timeout <= 1800:
         raise ValueError("Invalid active timeout.")
     last = control.read_text(encoding="ascii")
     if last.startswith("cancel:"):
@@ -109,7 +110,7 @@ def supervise(folder, args):
             if requested == "cancel" or now - last_update > 20:
                 _kill(process)
                 return 125
-            if active >= timeout:
+            if timeout is not None and active >= timeout:
                 _kill(process)
                 return 124
             if (requested == "pause") != paused:

@@ -191,3 +191,28 @@ def test_replacing_photo_requires_new_extraction(qtbot, tmp_path, monkeypatch):
             qtbot.mouseClick(dialog.back, Qt.MouseButton.LeftButton)
     assert len(calls) == 2
     assert calls[0] != calls[1]
+
+
+def test_review_layout_has_compact_controls_and_readable_status(qtbot, tmp_path):
+    from PySide6.QtWidgets import QPushButton
+
+    dialog = KtpIntakeDialog(CaseRepository(tmp_path / "review.sqlite3"))
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog._show_step(3)
+    for viewer in (dialog.field_photo, dialog.review_photo):
+        controls = viewer.parentWidget().findChildren(QPushButton, "previewControl")
+        assert len(controls) == 3
+        assert [button.width() for button in controls] == [30, 46, 30]
+        assert all(button.height() == 28 for button in controls)
+    assert dialog.confirm_fields.objectName() == "intakeConfirm"
+    assert dialog.confirm_side.objectName() == "intakeConfirm"
+    dialog.confirm_fields.click()
+    assert dialog.confirm_fields.isChecked()
+    for width, height in ((1160, 760), (980, 680), (640, 460)):
+        dialog.resize(width, height)
+        qtbot.wait(20)
+        assert dialog.review_table.columnWidth(2) == 172
+        assert dialog.next.isVisible()
+        if width >= 980:
+            assert dialog.review_table.horizontalScrollBar().maximum() == 0

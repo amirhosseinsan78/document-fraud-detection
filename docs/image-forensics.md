@@ -104,3 +104,62 @@ Visualization cache: the latest maps are saved atomically with each model summar
 ## Descriptive tamper signal scale
 
 The admin view displays each valid source-bound model image score multiplied by 100 and the strongest available score (maximum, not a fusion or probability), alongside model coverage. Missing, failed, invalid or mismatched results do not count as zero. This is a descriptive experimental display, not a calibrated fraud risk or a threshold-based verdict. Operational risk categories require independent authorized KTP validation, calibration, error-rate measurement and a documented human-review policy. Opacity only applies to the overlay view; independent localization and reliability maps are not modified by the slider.
+
+
+## Classical Image Forensics (experimental v1)
+
+The **Image Forensics** tab runs six descriptive measurements in a worker on the
+revision-bound original photo. Results are saved locally and restored when reopened.
+**Run all checks** includes the classical stage before the AI models. No result is a
+validated detection probability and overlapping signals are not fused into a risk score.
+
+- JPEG compression: current quantization-table summary.
+- Double JPEG: approximate decoded aligned DCT histogram occupancy; not a validated detector.
+- ELA: diagnostic recompression residual summary; no localization map in v1.
+- Noise: local high-pass residual statistics; not a camera fingerprint.
+- Copy-move: nonlocal SIFT descriptor matches and translation clusters; not a verified duplicated region.
+- Resampling: directional residual spectrum observations; not a validated detector.
+
+The JPEG-specific checks are not applicable to PNG in v1. Native center samples and bounded
+processing are labelled where used. File checks also measures detail, brightness and contrast
+inside a candidate card outline, separately from whole-photo metrics. A missing candidate
+leaves that measurement unavailable. Neither an outline nor these measurements verify authenticity.
+Validation on independently labelled data, visualization maps, and calibrated thresholds remain
+future work. Background patterns, benign processing, and repetitive card printing can influence
+multiple measurements.
+
+
+### Classical diagnostics v2
+
+ELA and noise residual measurements now include bounded, source-bound diagnostic grids
+(up to 32 by 32 cells). Select a supported result and open **View diagnostic map**.
+The map shows the measured region and the numeric display range. Colors are not
+tampering probabilities. PNG recompression is supported as a descriptive sensitivity
+test, not evidence of prior JPEG encoding. The two JPEG-specific checks remain
+not applicable to PNG. Not-applicable checks are excluded from coverage counts.
+Older classical reports must be rerun to obtain v2 maps.
+Copy-move and resampling visualization and independent dataset validation remain pending.
+
+
+### Classical diagnostics v3
+
+Copy-move now preserves up to 200 feature correspondence pairs and displays them on
+the original photo. They are observations, not verified copied regions. Resampling
+now displays bounded directional residual spectra and the measured area, not a
+localization or manipulation probability. Re-run older reports for the new details.
+
+Dataset Lab includes a separate **Classical analysis coverage** mode. Its CSV records
+source/group digests, the supplied label, engine version, analysis name and availability
+status. It does not export operational fraud scores, calculate accuracy, or install
+thresholds. Tests use abstract synthetic images; real document accuracy remains unknown.
+
+
+### Format-aware container health
+
+The intake currently supports single-image JPEG and PNG. File checks version 8
+adds a bounded basic PNG container integrity observation on original stored
+bytes. It supplements the existing decoder and container verification.
+A successful check is a file-health observation, not an authenticity verdict.
+An incomplete or invalid container requires review; no source bytes are rewritten.
+JPEG-specific image measurements remain format-specific, and unsupported intake
+formats are not added by this change.

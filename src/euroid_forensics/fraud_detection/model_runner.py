@@ -201,7 +201,26 @@ def _trufor(python, root, weights, source, out, shape, *, control=None):
         "TEST.MODEL_FILE",
         str(weights),
     ]
-    _invoke(command, script.parent, **({"control": control} if control else {}))
+    run = _invoke(command, script.parent, **({"control": control} if control else {}))
+    if not target.is_file():
+        # Upstream may catch inference exceptions and exit zero without producing an archive.
+        # Keep only fixed diagnostic categories; logs can contain local paths.
+        log = "\n".join(getattr(run, field, "") or "" for field in ("stdout", "stderr"))
+        if re.search(r"out of memory|OutOfMemoryError|CUDNN_STATUS_ALLOC_FAILED", log, re.I):
+            raise ValueError(
+                "TruFor inference did not produce output: GPU memory allocation failed."
+            )
+        if re.search(r"CUDA error|CUBLAS_STATUS_|CUDNN_STATUS_|CUDA driver error", log, re.I):
+            raise ValueError(
+                "TruFor inference did not produce output: CUDA backend execution failed."
+            )
+        if re.search(r"paging file|not enough memory|cannot allocate memory", log, re.I):
+            raise ValueError(
+                "TruFor inference did not produce output: host memory allocation failed."
+            )
+        if re.search(r"Traceback \(most recent call last\)", log):
+            raise ValueError("TruFor inference did not produce output: upstream exception.")
+        raise ValueError("TruFor inference did not produce the expected output archive.")
     if target.stat().st_size > 250_000_000:
         raise ValueError("Model output exceeds size limit.")
     with np.load(target, allow_pickle=False) as result:
@@ -263,7 +282,9 @@ def _controlled_invoke(command, cwd, env, wsl, control):
         control_file = folder / "control"
         status_file = folder / "status"
         control_file.write_text("run:0", encoding="ascii")
-        (folder / "timeout").write_text(str(timeout), encoding="ascii")
+        (folder / "timeout").write_text(
+            "unlimited" if timeout is None else str(timeout), encoding="ascii"
+        )
         if wsl:
             index = command.index("--exec") + 2
             wrapped = [*command[:index], _wsl_path(supervisor), _wsl_path(folder), *command[index:]]
@@ -355,8 +376,11 @@ def run_models(
     """Run explicitly configured local models on original file bytes.
 
     Maps stay in process memory. Scores are uncalibrated model observations.
+    Explicit active_timeout=None requires supervised execution and preserves cancellation.
     """
-    if type(active_timeout) is not int or not 1 <= active_timeout <= 1800:
+    if active_timeout is not None and (
+        type(active_timeout) is not int or not 1 <= active_timeout <= 1800
+    ):
         raise ValueError("Active timeout must be between 1 and 1800 seconds.")
     if cpu_threads is not None and (
         type(cpu_threads) is not int or not 1 <= cpu_threads <= (os.cpu_count() or 1)

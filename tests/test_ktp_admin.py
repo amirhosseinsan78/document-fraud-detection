@@ -79,9 +79,10 @@ def test_review_legacy_case_shows_photo_and_form_and_persists_decision(
         "OCR Comparison",
         "Document Consistency",
         "File checks",
+        "Image Forensics",
         "AI model results",
-        "Evidence Overview",
         "Visual validation",
+        "Evidence Overview",
     ]
     assert all(not dialog.tabs.tabIcon(i).isNull() for i in range(dialog.tabs.count()))
     assert tab_mark(dialog, dialog.preview_tab) == "Local check passed"
@@ -346,8 +347,8 @@ def test_admin_shows_highest_alert_and_each_reason_after_reopening(qtbot, saved_
 
     for panel in (dialog, reopened):
         assert panel.file_summary.text() == "High provenance alert · C2PA: Invalid signature"
-        assert tab_mark(panel, panel.file_tab) == "Risk or discrepancy"
-        assert tab_mark(panel, panel.evidence_tab) == "Risk or discrepancy"
+        assert tab_mark(panel, panel.file_tab) == "Needs review"
+        assert tab_mark(panel, panel.evidence_tab) == "Needs review"
         assert "ask for the original photo" in panel.file_note.text()
         for name, priority, reason in (
             ("Signed provenance (C2PA)", "High provenance alert", "Signed content differs."),
@@ -355,7 +356,7 @@ def test_admin_shows_highest_alert_and_each_reason_after_reopening(qtbot, saved_
             ("Contrast", "Photo quality review", "may blend into the card"),
         ):
             [match] = panel.forensics_table.findItems(name, Qt.MatchFlag.MatchExactly)
-            assert row_mark(panel.forensics_table, name) == "Risk or discrepancy"
+            assert row_mark(panel.forensics_table, name) == "Needs review"
             assert priority == panel.forensics_table.item(match.row(), 3).text()
             assert reason in panel.forensics_table.item(match.row(), 2).text()
         assert panel.actions.findData(APPROVED) >= 0
@@ -446,9 +447,9 @@ def test_document_consistency_follows_the_selected_ocr_source(qtbot, saved_case)
     assert "Provinsi" in table.item(address_row, 2).text()
     assert dialog.consistency_note.text().startswith("Admin OCR")
     assert tab_mark(dialog, dialog.consistency_tab) == "Needs review"
-    assert tab_mark(dialog, dialog.ocr_tab) == "Risk or discrepancy"
-    assert row_mark(dialog.form, "Nama lengkap", 3) == "Risk or discrepancy"
-    assert row_mark(dialog.evidence_table, "OCR comparison", 2) == "Risk or discrepancy"
+    assert tab_mark(dialog, dialog.ocr_tab) == "Needs review"
+    assert row_mark(dialog.form, "Nama lengkap", 3) == "Needs review"
+    assert row_mark(dialog.evidence_table, "OCR comparison", 2) == "Needs review"
 
     dialog.result_source.setCurrentIndex(dialog.result_source.findData("submission"))
     assert table.item(address_row, 1).text() == "Consistent"
@@ -538,9 +539,9 @@ def test_accepted_ocr_marks_survive_rerun_and_reopen(qtbot, saved_case, monkeypa
     qtbot.addWidget(reopened)
     qtbot.waitUntil(lambda: reopened.worker is None)
     for panel in (dialog, reopened):
-        assert tab_mark(panel, panel.ocr_tab) == "Local check passed"
+        assert tab_mark(panel, panel.ocr_tab) == "Completed; limited conclusion"
         for field in ("Tempat terbit", "Tanggal terbit"):
-            assert row_mark(panel.form, field, 3) == "Local check passed"
+            assert row_mark(panel.form, field, 3) == "Completed; limited conclusion"
             row = next(
                 i for i in range(panel.form.rowCount()) if panel.form.item(i, 0).text() == field
             )
@@ -588,7 +589,7 @@ def test_evidence_overview_refreshes_and_reopens(qtbot, saved_case):
 
 @pytest.mark.parametrize(
     "level, expected",
-    [("Inconclusive", "Completed; limited conclusion"), ("High", "Risk or discrepancy")],
+    [("Inconclusive", "Completed; limited conclusion"), ("High", "Needs review")],
 )
 def test_ai_mark_follows_calibrated_result_rather_than_raw_score(
     qtbot, saved_case, monkeypatch, level, expected
@@ -666,7 +667,7 @@ def test_preview_active_calibration_on_saved_scores(qtbot, saved_case, monkeypat
     monkeypatch.setattr("euroid_forensics.ui.ktp_admin.assess_local_risk", assess)
     dialog.calibration_button.click()
 
-    assert tab_mark(dialog, dialog.model_tab) == "Local check passed"
+    assert tab_mark(dialog, dialog.model_tab) == "Completed; limited conclusion"
     assert "current profile on saved scores" in dialog.forensics_view.risk_heading.text()
     assert "Risk: Low" in dialog.forensics_view.risk_note.text()
     assert repo.load_review("legacy-case").forensics == saved
@@ -838,7 +839,7 @@ def test_dashboard_review_summary_and_navigation(qtbot, saved_case):
     dialog.show()
     qtbot.waitUntil(lambda: dialog.worker is None and dialog.card.asset is not None)
     dialog.tabs.setCurrentWidget(dialog.evidence_tab)
-    assert "Local sections: 6" in dialog.review_summary.text()
+    assert "Local sections: 7" in dialog.review_summary.text()
     assert "not an authenticity rating" in dialog.review_summary.text()
     assert dialog.review_next.isEnabled()
     dialog.review_next.click()
@@ -1034,3 +1035,263 @@ def test_partial_model_execution_remains_review(qtbot, saved_case):
     assert tab_mark(dialog, dialog.model_tab) == "Needs review"
     assert row_mark(dialog.model_table, "DiffNet") == "Completed; limited conclusion"
     assert row_mark(dialog.model_table, "TruFor") == "Informational or not checked"
+
+
+def test_run_all_checks_in_order_and_preserve_decision(qtbot, saved_case, monkeypatch):
+    repo, image, values = saved_case
+    stages = []
+    monkeypatch.setattr("euroid_forensics.fraud_detection.model_runner._config", lambda _: None)
+
+    def scan(data, fields, *, region, use_rapid, progress):
+        assert data == image
+        assert region is None
+        return compare_fields(
+            fields, {key: [(value, 99)] for key, value in values.items()}, engine="Synthetic OCR"
+        )
+
+    monkeypatch.setattr("euroid_forensics.ui.ktp_admin.assess_saved_card", scan)
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog._evidence_ready)
+    for method in ("_run_ocr", "_inspect_file", "_run_classical", "_run_models", "_run_visual"):
+        original = getattr(dialog, method)
+
+        def track(*args, original=original, method=method, **kwargs):
+            stages.append(method)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(dialog, method, track)
+    dialog.tabs.setCurrentWidget(dialog.evidence_tab)
+    qtbot.mouseClick(dialog.run_all_button, Qt.MouseButton.LeftButton)
+    assert dialog._batch_active
+    assert not dialog.run_all_button.isEnabled()
+    assert not dialog.save.isEnabled()
+    qtbot.waitUntil(lambda: not dialog._batch_active and dialog.worker is None, timeout=20000)
+    assert stages == ["_run_ocr", "_inspect_file", "_run_classical", "_run_models", "_run_visual"]
+    assert dialog.batch_progress.value() == 5
+    assert "All available checks attempted" in dialog.batch_status.text()
+    assert "not configured" in dialog.batch_status.text()
+    assert dialog.tabs.currentWidget() is dialog.evidence_tab
+    saved = repo.load_review("legacy-case")
+    assert saved.admin_ocr is not None
+    assert set(saved.forensics) >= {"file", "models", "visual", "classical"}
+    assert len(saved.forensics["classical"]["results"]) == 6
+    assert saved.status == "Pending review"
+    assert saved.decided_at is None
+    assert dialog.run_all_button.isEnabled()
+
+
+def test_batch_failure_continues_and_stop_prevents_later_stages(qtbot, saved_case, monkeypatch):
+    repo, _, _ = saved_case
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog._evidence_ready)
+    monkeypatch.setattr("euroid_forensics.fraud_detection.model_runner._config", lambda _: None)
+
+    def fail(*args):
+        raise ValueError("Synthetic OCR failure")
+
+    monkeypatch.setattr(dialog, "_run_ocr", fail)
+    dialog._run_all_checks()
+    qtbot.waitUntil(lambda: not dialog._batch_active, timeout=20000)
+    assert "Synthetic OCR failure" in dialog.batch_status.text()
+    assert dialog.batch_progress.value() == 5
+    assert "visual" in repo.load_review("legacy-case").forensics
+    assert tab_mark(dialog, dialog.ocr_tab) == "Needs review"
+    dialog._run_all_checks()
+    dialog._stop_all_checks()
+    qtbot.waitUntil(lambda: not dialog._batch_active, timeout=20000)
+    assert dialog.batch_progress.value() == 1
+    assert "Stopped after 1 of 5 stages" in dialog.batch_status.text()
+    assert dialog.run_all_button.isEnabled()
+
+
+def test_evidence_last_and_compact_rows(qtbot, saved_case):
+    repo, _, _ = saved_case
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog._evidence_ready)
+    assert dialog.tabs.indexOf(dialog.evidence_tab) == dialog.tabs.count() - 1
+    dialog.tabs.setCurrentWidget(dialog.evidence_tab)
+    table = dialog.evidence_table
+    for width, height in ((1100, 760), (1450, 900), (980, 680)):
+        dialog.resize(width, height)
+        qtbot.waitUntil(
+            lambda: abs(sum(table.columnWidth(i) for i in range(5)) - table.viewport().width()) <= 2
+        )
+        assert table.horizontalScrollBar().maximum() <= 2
+        assert table.rowHeight(0) < 90
+        assert table.rowHeight(1) < 90
+        assert table.item(0, 4).toolTip() == table.item(0, 4).text()
+    dialog.resize(500, 380)
+    qtbot.wait(30)
+    assert (
+        table.horizontalScrollBar().maximum() > 0
+        or dialog.evidence_tab.horizontalScrollBar().maximum() > 0
+        or table.viewport().width() >= 740
+    )
+    assert table.item(0, 4).text()
+
+
+def test_classical_diagnostic_map_restored(qtbot, saved_case):
+    repo, _, _ = saved_case
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog._evidence_ready)
+    dialog.tabs.setCurrentWidget(dialog.classical_tab)
+    dialog.classical_button.click()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.classical_table.rowCount() == 6)
+    assert tab_mark(dialog, dialog.classical_tab) == "Needs review"
+    assert "Manual review required" in dialog.classical_note.text()
+    from euroid_forensics.ui.review_marks import ReviewMark, status_icon
+
+    assert (
+        status_icon(dialog, ReviewMark.COMPLETE).cacheKey()
+        != status_icon(dialog, ReviewMark.PASS).cacheKey()
+    )
+    assert any(
+        r.section == "Classical image analysis" and r.status == "Review findings"
+        for r in dialog._report_rows
+    )
+    dialog.classical_table.setCurrentCell(2, 0)
+    assert dialog.classical_map_button.isEnabled()
+    assert dialog._current_classical_grid() is not None
+    reopened = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(reopened)
+    reopened.show()
+    qtbot.waitUntil(lambda: reopened.worker is None and reopened._evidence_ready)
+    reopened.classical_table.setCurrentCell(3, 0)
+    assert reopened.classical_map_button.isEnabled()
+    assert reopened._current_classical_grid() is not None
+    reopened.classical_table.setCurrentCell(0, 0)
+    assert not reopened.classical_map_button.isEnabled()
+
+
+def test_each_result_row_has_its_own_help(qtbot, saved_case):
+    repo, _, _ = saved_case
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.card.asset is not None)
+    assert not hasattr(dialog, "status_help")
+    table = dialog.consistency_table
+    assert table.horizontalHeaderItem(1).icon().isNull()
+    assert table.rowCount() == 6
+    for row in range(table.rowCount()):
+        check, result = table.item(row, 0), table.item(row, 1)
+        assert check.icon().isNull()
+        assert not result.icon().isNull()
+        assert check.text() in check.toolTip()
+        assert result.text() + " (current)" in check.toolTip()
+        assert check.text() in result.toolTip()
+        assert "All possible results" in result.toolTip()
+        assert result.toolTip() == check.toolTip()
+    [registry] = table.findItems("NIK registry status", Qt.MatchFlag.MatchExactly)
+    assert "Not checked (current)" in registry.toolTip()
+    assert "Consistent" not in registry.toolTip()
+    [nik] = table.findItems("NIK format", Qt.MatchFlag.MatchExactly)
+    nik_result = table.item(nik.row(), 1)
+    assert "Inconsistent" in nik_result.toolTip()
+    assert "Needs manual review" in nik_result.toolTip()
+    assert f"Current result: {nik_result.text()}" in nik_result.toolTip()
+    assert "All possible results" in dialog.preview_status.toolTip()
+    assert "All possible results" in dialog.visual_note.toolTip()
+    assert not dialog.preview_help.pixmap().isNull()
+    assert not dialog.visual_help.pixmap().isNull()
+    dialog.tabs.setCurrentWidget(dialog.file_tab)
+    dialog.forensics_button.click()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog.forensics_table.rowCount() > 0)
+    [check] = dialog.forensics_table.findItems(
+        "Signed provenance (C2PA)", Qt.MatchFlag.MatchExactly
+    )
+    assert "Unsigned (current)" in check.toolTip()
+    assert "Valid signature" in check.toolTip()
+    assert "Within pilot range" not in check.toolTip()
+    assert "not evidence of forgery" in dialog.forensics_table.item(check.row(), 1).toolTip()
+    for table, col in ((dialog.form, 3), (dialog.evidence_table, 2), (dialog.forensics_table, 1)):
+        assert table.rowCount() > 0
+        for row in range(table.rowCount()):
+            assert table.item(row, 0).icon().isNull()
+            assert table.item(row, col).toolTip() == table.item(row, 0).toolTip()
+
+
+def test_row_help_explanations_are_contextual():
+    from euroid_forensics.ui.status_help import explanation, row_guide
+
+    assert "birth date" in explanation("Document Consistency", "NIK and birth date", "Consistent")
+    assert "recorded sex" in explanation(
+        "Document Consistency", "NIK and recorded sex", "Consistent"
+    )
+    assert explanation("Document Consistency", "NIK format", "Inconsistent") != explanation(
+        "Document Consistency", "Administrative address", "Inconsistent"
+    )
+    assert "Dukcapil" in row_guide("Document Consistency", "NIK registry status", "Not checked")
+    assert "Provisional mismatch" not in row_guide(
+        "Document Consistency", "NIK format", "Consistent"
+    )
+    assert "Provisional mismatch" in row_guide(
+        "Document Consistency", "Administrative address", "Consistent"
+    )
+    assert "full name" in row_guide("OCR Comparison", "Nama lengkap", "Match")
+    assert "No optional value to compare" not in row_guide(
+        "OCR Comparison", "Nama lengkap", "Match"
+    )
+    assert "No optional value to compare" in row_guide("OCR Comparison", "Agama", "Not checked")
+    assert "Not applicable" in row_guide("Image Forensics", "JPEG compression", "Not available")
+    assert "Not applicable" not in row_guide(
+        "Image Forensics", "Error level analysis", "Not available"
+    )
+    assert "Not assessed" in row_guide("File checks", "Card region quality", "Descriptive only")
+    assert explanation("File checks", "Sharpness", "Consider retake") != explanation(
+        "File checks", "Lighting", "Consider retake"
+    )
+    assert "DiffNet" in explanation("AI model results", "DiffNet", "Scored")
+    assert "TruFor" in explanation("AI model results", "TruFor", "Scored")
+
+
+def test_classical_rows_distinguish_completion_from_missing_evidence(
+    qtbot, saved_case, monkeypatch
+):
+    repo, _, _ = saved_case
+    dialog = CaseReviewDialog(repo, "legacy-case")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.worker is None and dialog._evidence_ready)
+    statuses = ("Descriptive only", "Not applicable", "Not available")
+    labels = (
+        "Measurement completed; no authenticity conclusion",
+        "Measurement not applicable",
+        "Measurement unavailable; needs review",
+    )
+    monkeypatch.setattr(
+        "euroid_forensics.ui.ktp_admin.validated_rows",
+        lambda *_: [
+            {
+                "tool": f"Test {i}",
+                "status": status,
+                "observation": "Synthetic test",
+                "limitation": "No authenticity verdict",
+            }
+            for i, status in enumerate(statuses)
+        ],
+    )
+    dialog._show_classical({}, restored=True)
+    for row, (status, label) in enumerate(zip(statuses, labels, strict=True)):
+        check = dialog.classical_table.item(row, 0)
+        result = dialog.classical_table.item(row, 1)
+        assert check.icon().isNull()
+        assert not result.icon().isNull()
+        assert result.text() == status
+        assert result.data(Qt.ItemDataRole.AccessibleDescriptionRole) == label
+        assert "Current result:" in result.toolTip()
+    from euroid_forensics.ui.review_marks import ReviewMark, status_icon
+
+    table = dialog.classical_table
+    assert table.horizontalHeaderItem(1).text() == "Measurement status"
+    assert table.item(0, 1).icon().cacheKey() != status_icon(table, ReviewMark.PASS).cacheKey()
+    assert table.item(2, 1).icon().cacheKey() != status_icon(table, ReviewMark.RISK).cacheKey()
+    assert tab_mark(dialog, dialog.classical_tab) == "Needs review"

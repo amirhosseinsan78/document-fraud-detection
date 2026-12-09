@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSplitter,
+    QStackedWidget,
     QStyle,
     QTabWidget,
     QTextBrowser,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from euroid_forensics.document_validation.profiles import DOCUMENT_PROFILES, KTP_PROFILE
 from euroid_forensics.domain.models import LIMITATIONS
 from euroid_forensics.image_processing.loading import load_image
 from euroid_forensics.services import analyze, check_cancelled
@@ -34,6 +36,7 @@ from euroid_forensics.storage.case_repository import CaseRepository
 from euroid_forensics.storage.repository import ReportRepository
 from euroid_forensics.synthetic import demo_assets
 from euroid_forensics.ui.dataset_lab import DatasetLab
+from euroid_forensics.ui.home_page import HomePage
 from euroid_forensics.ui.image_view import ImageView
 from euroid_forensics.ui.ktp_intake import KtpIntakeDialog
 from euroid_forensics.ui.report_view import report_html
@@ -72,9 +75,14 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(24, 20, 24, 12)
         layout.setSpacing(14)
-        self.setCentralWidget(scrollable_workspace(central))
+        self.review_workspace = scrollable_workspace(central)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.review_workspace)
+        self.setCentralWidget(self.pages)
 
         header = QHBoxLayout()
+        self.home_button = self.button("Home", self.show_home)
+        header.addWidget(self.home_button)
         logo = QLabel("E / ID")
         logo.setObjectName("badge")
         header.addWidget(logo)
@@ -217,8 +225,48 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             "Offline workspace · Nothing is saved until you choose Save result"
         )
+        # Only expose profiles with an implemented intake route.
+        self.intake_routes = {
+            (KTP_PROFILE.scope, KTP_PROFILE.revision): self.open_ktp_intake,
+        }
+        self.home = HomePage(
+            profile
+            for profile in DOCUMENT_PROFILES.profiles()
+            if (profile.scope, profile.revision) in self.intake_routes
+        )
+        self.home.profile_selected.connect(self.open_selected_profile)
+        self.home_workspace = scrollable_workspace(self.home)
+        self.pages.addWidget(self.home_workspace)
+        menu = self.home.tools_menu
+        menu.addAction("Admin queue", lambda: self.open_ktp_intake(admin=True))
+        menu.addAction("Open returned case", self.open_ktp_intake)
+        menu.addAction("Preliminary image review", self.show_review)
+        menu.addAction("Saved results", self.show_history)
+        menu.addAction("Dataset Lab", self.open_dataset_lab)
+        menu.addSeparator()
+        appearance = menu.addMenu("Appearance")
+        appearance.addAction("Dark", lambda: self.theme.setCurrentText("Dark"))
+        appearance.addAction("Light", lambda: self.theme.setCurrentText("Light"))
+        menu.addAction("Restart", self.restart_application)
+        self.show_home()
         apply_theme(QApplication.instance(), theme == "dark")
         self.update_controls()
+
+    def show_home(self):
+        if self.worker is None:
+            self.pages.setCurrentWidget(self.home_workspace)
+            self.setWindowTitle("EuroID Forensics")
+            self.statusBar().hide()
+
+    def show_review(self):
+        self.pages.setCurrentWidget(self.review_workspace)
+        self.setWindowTitle("EuroID Forensics - Preliminary Review")
+        self.statusBar().show()
+
+    def open_selected_profile(self, key):
+        route = self.intake_routes.get(key)
+        if route is not None and self.worker is None:
+            route(selected_profile=key)
 
     def button(self, text, callback, shortcut=None):
         button = QPushButton(text)
@@ -251,6 +299,7 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(busy)
         self.restart_button.setEnabled(not busy and not self._close_pending)
         self.dataset_button.setEnabled(not busy)
+        self.home_button.setEnabled(not busy)
 
     def open_dataset_lab(self):
         if self.worker is None:
@@ -447,10 +496,16 @@ class MainWindow(QMainWindow):
             entries.setCurrentRow(0)
         dialog.exec()
 
-    def open_ktp_intake(self):
+    def open_ktp_intake(self, *, selected_profile=None, admin=False):
+        if self.worker is not None:
+            return
         path = self.repository.path
         cases_path = path.with_suffix(".cases.sqlite3")
-        dialog = KtpIntakeDialog(CaseRepository(cases_path), self)
+        dialog = KtpIntakeDialog(
+            CaseRepository(cases_path), self, selected_profile=selected_profile
+        )
+        if admin:
+            dialog.tabs.setCurrentIndex(1)
         try:
             dialog.exec()
         finally:

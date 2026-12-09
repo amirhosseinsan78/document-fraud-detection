@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -22,8 +23,10 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -71,6 +74,30 @@ def _label(text=""):
     return label
 
 
+class IntakeMessage(QLabel):
+    """Do not reserve space for an empty notification."""
+
+    def __init__(self):
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+        self.setObjectName("notice")
+        self.hide()
+
+    def setText(self, text):
+        super().setText(text)
+        self.setVisible(bool(text))
+
+    def clear(self):
+        self.setText("")
+
+
+def _page_scroll(content):
+    area = _scroll(content)
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    return area
+
+
 def _button(title, callback):
     button = QPushButton(title)
     button.setAutoDefault(False)
@@ -99,7 +126,7 @@ class KtpIntakeDialog(QDialog):
         "Receipt",
     )
 
-    def __init__(self, repository: CaseRepository, parent=None):
+    def __init__(self, repository: CaseRepository, parent=None, *, selected_profile=None):
         super().__init__(parent)
         self.repository = repository
         self.case_id = uuid4().hex
@@ -114,25 +141,33 @@ class KtpIntakeDialog(QDialog):
         self.inputs = {}
         self.address_options = {}
         self.setWindowTitle("Indonesia KTP-el intake")
-        root = dialog_workspace(self, 1160, 760)
-        root.setContentsMargins(20, 16, 20, 16)
+        root = dialog_workspace(self, 1160, 760, scroll=False)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(8)
         root.addWidget(_label("Local pilot workspace · Synthetic cases only"))
         self.tabs = QTabWidget()
-        root.addWidget(self.tabs)
+        root.addWidget(self.tabs, 1)
         intake = QWidget()
         layout = QVBoxLayout(intake)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+        self.step_label = _label()
+        self.step_label.setObjectName("eyebrow")
+        layout.addWidget(self.step_label)
         self.title = _label()
         self.title.setObjectName("title")
         layout.addWidget(self.title)
         self.pages = QStackedWidget()
         layout.addWidget(self.pages, 1)
-        self.pages.addWidget(self._document_page())
-        self.pages.addWidget(self._photo_page())
-        self.pages.addWidget(self._form_page())
-        self.pages.addWidget(self._review_page())
-        self.pages.addWidget(self._receipt_page())
-        self.message = _label()
-        self.message.setObjectName("notice")
+        for page in (
+            self._document_page(),
+            self._photo_page(),
+            self._form_page(),
+            self._review_page(),
+            self._receipt_page(),
+        ):
+            self.pages.addWidget(_page_scroll(page))
+        self.message = IntakeMessage()
         layout.addWidget(self.message)
         self.ocr_progress = OcrProgress(self)
         layout.addWidget(self.ocr_progress)
@@ -145,9 +180,15 @@ class KtpIntakeDialog(QDialog):
         nav.addWidget(self.next)
         layout.addLayout(nav)
         self.tabs.addTab(intake, "New case")
-        self.tabs.addTab(self._queue_page(), "Admin queue")
+        self.tabs.addTab(_page_scroll(self._queue_page()), "Admin queue")
         self.tabs.currentChanged.connect(self._tab_changed)
         self._show_step(0)
+        if selected_profile is not None:
+            if selected_profile != (KTP_PROFILE.scope, KTP_PROFILE.revision):
+                raise ValueError("Unsupported intake profile.")
+            self.country.setCurrentIndex(1)
+            self.document.setCurrentIndex(1)
+            self._show_step(1)
 
     def _document_page(self):
         page = QWidget()
@@ -180,9 +221,19 @@ class KtpIntakeDialog(QDialog):
         viewer.setMinimumSize(160, 120)
         layout.addWidget(viewer, 1)
         controls = QHBoxLayout()
-        controls.addWidget(_button("−", lambda: viewer.zoom(1 / 1.25)))
-        controls.addWidget(_button("Fit", viewer.fit_image))
-        controls.addWidget(_button("+", lambda: viewer.zoom(1.25)))
+        controls.setSpacing(5)
+        controls.addStretch()
+        for text, callback, name, width in (
+            ("-", lambda: viewer.zoom(1 / 1.25), "Zoom out", 30),
+            ("Fit", viewer.fit_image, "Fit image", 46),
+            ("+", lambda: viewer.zoom(1.25), "Zoom in", 30),
+        ):
+            button = _button(text, callback)
+            button.setObjectName("previewControl")
+            button.setAccessibleName(name)
+            button.setToolTip(name)
+            button.setFixedSize(width, 28)
+            controls.addWidget(button)
         layout.addLayout(controls)
         return panel, viewer
 
@@ -247,19 +298,35 @@ class KtpIntakeDialog(QDialog):
     def _photo_page(self):
         page = QWidget()
         box = QVBoxLayout(page)
-        box.addWidget(_label("Upload one JPG or PNG of the side with the portrait, name and NIK."))
-        box.addWidget(_label("Keep all edges visible. Limit: 25 MiB and 24 megapixels."))
-        self.preview = ImageView()
+        box.setContentsMargins(4, 4, 4, 4)
+        box.setSpacing(8)
+        box.addWidget(
+            _label("Upload the side showing the portrait, name and NIK. Keep all edges visible.")
+        )
+        self.choose = _button("Choose photo", self._choose_photo)
+        self.choose.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
+        self.remove = _button("Remove", self._clear_photo)
+        self.remove.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_TrashIcon))
+        self.remove.setEnabled(False)
+        actions = QHBoxLayout()
+        actions.addWidget(self.choose)
+        actions.addWidget(self.remove)
+        actions.addStretch()
+        box.addLayout(actions)
+        self.preview = ImageView(
+            empty_text="No photo selected\n\nChoose photo to upload a JPG or PNG."
+        )
         self.preview.setAccessibleName("Uploaded photo preview; scroll to zoom and drag to pan")
+        self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.preview.setMinimumHeight(140)
         box.addWidget(self.preview, 1)
-        self.confirm_side = QCheckBox("This photo shows the portrait and NIK.")
+        self.photo_status = _label("JPG / PNG  |  Up to 25 MiB and 24 megapixels")
+        self.photo_status.setObjectName("eyebrow")
+        box.addWidget(self.photo_status)
+        self.confirm_side = QCheckBox("I confirm this photo shows the portrait and NIK.")
+        self.confirm_side.setObjectName("intakeConfirm")
         self.confirm_side.setEnabled(False)
         box.addWidget(self.confirm_side)
-        self.choose = _button("Choose or replace photo…", self._choose_photo)
-        self.remove = _button("Remove photo", self._clear_photo)
-        self.remove.setEnabled(False)
-        box.addWidget(self.choose)
-        box.addWidget(self.remove)
         return page
 
     def _review_page(self):
@@ -277,15 +344,22 @@ class KtpIntakeDialog(QDialog):
         header = self.review_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.review_table.setColumnWidth(2, 172)
+        header.setMinimumSectionSize(85)
+        self.review_table.setObjectName("intakeReviewTable")
         header.sectionResized.connect(lambda *_: self.review_table.resizeRowsToContents())
         splitter.addWidget(self.review_table)
         splitter.setChildrenCollapsible(False)
-        splitter.setSizes([400, 700])
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 4)
+        splitter.setSizes([350, 750])
+        self.review_splitter = splitter
         box.addWidget(splitter, 1)
         self.confirm_fields = QCheckBox(
             "I reviewed the photo and confirm the final field values or marked unreadable fields."
         )
+        self.confirm_fields.setObjectName("intakeConfirm")
         box.addWidget(self.confirm_fields)
         return page
 
@@ -358,6 +432,9 @@ class KtpIntakeDialog(QDialog):
     def _show_step(self, step):
         self.pages.setCurrentIndex(step)
         self.title.setText(self.steps[step])
+        self.step_label.setText(
+            f"INDONESIA / KTP-el WNI    |    STEP {step + 1} OF {len(self.steps)}"
+        )
         self.message.clear()
         self.back.setVisible(0 < step < 4)
         self.next.setVisible(step < 4)
@@ -429,6 +506,9 @@ class KtpIntakeDialog(QDialog):
                 status = "Check manually"
             for col, text in enumerate((field.label, value, status)):
                 item = QTableWidgetItem(text)
+                if col == 2:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    item.setToolTip(text)
                 if col == 2 and status in {"Check manually", "Edited / marked"}:
                     item.setForeground(
                         QColor("#f4cb75")
@@ -517,6 +597,8 @@ class KtpIntakeDialog(QDialog):
         self.field_photo.show_empty()
         self.review_photo.show_empty()
         self.preview.show_empty()
+        self.choose.setText("Choose photo")
+        self.photo_status.setText("JPG / PNG  |  Up to 25 MiB and 24 megapixels")
         self.confirm_side.setChecked(False)
         self.confirm_side.setEnabled(False)
         self.remove.setEnabled(False)
@@ -531,6 +613,8 @@ class KtpIntakeDialog(QDialog):
         self.prefilled = {}
         self.confirm_fields.setChecked(False)
         self.preview.set_asset(asset)
+        self.choose.setText("Replace photo")
+        self.photo_status.setText(f"Photo loaded  |  {asset.width} x {asset.height} pixels")
         self.confirm_side.setEnabled(True)
         self.remove.setEnabled(True)
 

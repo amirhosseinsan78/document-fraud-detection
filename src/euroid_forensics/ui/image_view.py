@@ -13,7 +13,12 @@ from euroid_forensics.image_processing.loading import ImageAsset
 class ImageView(QGraphicsView):
     region_changed = Signal(object)
 
-    def __init__(self, parent=None):
+    def __init__(
+        self,
+        parent=None,
+        *,
+        empty_text="No image loaded\n\nChoose a JPG / PNG or load the synthetic demo",
+    ):
         super().__init__(parent)
         self.setScene(QGraphicsScene(self))
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
@@ -30,6 +35,7 @@ class ImageView(QGraphicsView):
         self._boundary = None
         self._fit = True
         self._fit_width = False
+        self.empty_text = empty_text
         self.show_empty()
 
     def show_empty(self):
@@ -37,12 +43,10 @@ class ImageView(QGraphicsView):
         self._pixmap = None
         self._selection = self._boundary = None
         self.asset = self.region = None
-        text = self.scene().addText(
-            "No image loaded\n\nChoose a JPG / PNG or load the synthetic demo"
-        )
+        text = self.scene().addText(self.empty_text)
         text.setDefaultTextColor(QColor("#8395aa"))
         self.scene().setSceneRect(QRectF(0, 0, 550, 360))
-        text.setPos(40, 140)
+        text.setPos(self.sceneRect().center() - text.boundingRect().center())
         self.resetTransform()
 
     def set_asset(self, asset: ImageAsset, *, preserve_view=False):

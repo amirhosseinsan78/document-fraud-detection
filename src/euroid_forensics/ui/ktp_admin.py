@@ -6,8 +6,8 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from functools import partial
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QFontMetrics, QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -41,6 +41,12 @@ from euroid_forensics.document_validation.visual import describe_geometry, inspe
 from euroid_forensics.domain.evidence import aggregate_evidence
 from euroid_forensics.domain.investigation import build_investigation_report
 from euroid_forensics.domain.ktp_intake import FIELDS
+from euroid_forensics.fraud_detection.classical import (
+    diagnostic_details,
+    diagnostic_grid,
+    inspect_classical,
+    validated_rows,
+)
 from euroid_forensics.fraud_detection.model_runner import run_models
 from euroid_forensics.fraud_detection.provenance import (
     FILE_CHECK_VERSION,
@@ -73,6 +79,7 @@ from euroid_forensics.storage.case_repository import (
     CaseRepository,
     CaseReview,
 )
+from euroid_forensics.ui.classical_map import ClassicalDetailsDialog, ClassicalMapDialog
 from euroid_forensics.ui.forensics_view import ForensicsView
 from euroid_forensics.ui.image_view import ImageView
 from euroid_forensics.ui.investigation_report import InvestigationReportDialog
@@ -83,28 +90,86 @@ from euroid_forensics.ui.resizable import (
     dialog_workspace,
     scrollable_workspace,
 )
-from euroid_forensics.ui.review_marks import LABELS, ReviewMark, mark_item, status_icon
+from euroid_forensics.ui.review_marks import (
+    LABELS,
+    ReviewMark,
+    mark_item,
+    mark_measurement_item,
+    status_icon,
+)
+from euroid_forensics.ui.status_help import apply_label_help, apply_row_help
 from euroid_forensics.ui.worker import Worker
 
 OCR_MARKS = {
     MATCH: ReviewMark.PASS,
     FORMAT_MATCH: ReviewMark.PASS,
-    MISMATCH: ReviewMark.RISK,
-    OCR_ONLY: ReviewMark.PASS,
+    MISMATCH: ReviewMark.REVIEW,
+    OCR_ONLY: ReviewMark.COMPLETE,
     UNCERTAIN: ReviewMark.REVIEW,
 }
 CONSISTENCY_MARKS = {
     CONSISTENT: ReviewMark.PASS,
-    INCONSISTENT: ReviewMark.RISK,
+    INCONSISTENT: ReviewMark.REVIEW,
     REVIEW: ReviewMark.REVIEW,
     "Provisional mismatch": ReviewMark.REVIEW,
 }
 MODEL_RISK_MARKS = {
-    "Low": ReviewMark.PASS,
-    "Medium": ReviewMark.RISK,
-    "High": ReviewMark.RISK,
-    "Critical": ReviewMark.RISK,
+    "Low": ReviewMark.COMPLETE,
+    "Medium": ReviewMark.REVIEW,
+    "High": ReviewMark.REVIEW,
+    "Critical": ReviewMark.REVIEW,
 }
+
+
+class EvidenceTable(QTableWidget):
+    """Compact wrapped rows measured against the actual available column widths."""
+
+    def __init__(self, weights=(0.13, 0.16, 0.18, 0.25, 0.28)):
+        super().__init__(0, len(weights))
+        self.weights = weights
+        self._reflow_timer = QTimer(self)
+        self._reflow_timer.setSingleShot(True)
+        self._reflow_timer.timeout.connect(self.reflow)
+        self.viewport().installEventFilter(self)
+        self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        self.horizontalHeader().setMinimumSectionSize(0)
+        self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        self.verticalHeader().setMinimumSectionSize(0)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.schedule_reflow()
+
+    def eventFilter(self, watched, event):
+        if watched is self.viewport() and event.type() == QEvent.Type.Resize:
+            self.schedule_reflow()
+        return super().eventFilter(watched, event)
+
+    def schedule_reflow(self, *_):
+        self._reflow_timer.start(0)
+
+    def reflow(self):
+        width = max(740, self.viewport().width())
+        weights = self.weights
+        widths = [round(width * weight) for weight in weights[:-1]]
+        widths.append(width - sum(widths))
+        for column, size in enumerate(widths):
+            self.setColumnWidth(column, size)
+        for row in range(self.rowCount()):
+            height = 32
+            for column, size in enumerate(widths):
+                item = self.item(row, column)
+                if item is None:
+                    continue
+                metrics = QFontMetrics(item.font().resolve(self.font()))
+                available = max(24, size - 16 - (24 if not item.icon().isNull() else 0))
+                text_height = metrics.boundingRect(
+                    QRect(0, 0, available, 10000),
+                    int(Qt.TextFlag.TextWordWrap),
+                    item.text(),
+                ).height()
+                height = max(height, text_height + 12)
+            self.setRowHeight(row, height)
 
 
 class CaseReviewDialog(QDialog):
@@ -115,6 +180,12 @@ class CaseReviewDialog(QDialog):
         self.case = None
         self.file_case = None
         self.worker = None
+        self._batch_active = False
+        self._batch_stop = False
+        self._batch_index = 0
+        self._batch_current = None
+        self._batch_errors = []
+        self._batch_skipped = []
         self.comparison = {}
         self.admin_result = None
         self._evidence_ready = False
@@ -123,6 +194,7 @@ class CaseReviewDialog(QDialog):
         self.document_profile = None
         self._evidence_file = None
         self._visual_report = None
+        self._classical_report = None
         self._evidence_models = []
         self._evidence_consistency = []
         self._evidence_ocr_source = "Submission OCR"
@@ -140,7 +212,7 @@ class CaseReviewDialog(QDialog):
         self.case_header.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         box.addWidget(self.case_header)
         legend = QLabel(
-            "✓ Local check passed / completed (see limitations)  ·  × Risk or discrepancy  ·  ! Needs review  ·  "
+            "✓ Local check passed  ·  ! Completed / limited  ·  × Risk or discrepancy  ·  ! Needs review  ·  "
             "- Informational or not checked"
         )
         legend.setWordWrap(True)
@@ -186,6 +258,20 @@ class CaseReviewDialog(QDialog):
         self.preview_ocr.clicked.connect(self._check_saved_photo)
         preview_actions.addWidget(self.preview_ocr)
         preview_layout.addWidget(AdaptiveToolbar(zoom_group, actions_group))
+        preview_status_row = QHBoxLayout()
+        self.preview_help = QLabel()
+        self.preview_help.setFixedSize(18, 18)
+        self.preview_status = QLabel("Not checked")
+        preview_status_row.addWidget(self.preview_help)
+        preview_status_row.addWidget(self.preview_status, 1)
+        preview_layout.addLayout(preview_status_row)
+        apply_label_help(
+            self.preview_help,
+            self.preview_status,
+            "Document Preview",
+            "Source image",
+            "Not checked",
+        )
         preview_layout.addWidget(self.card, 1)
         self.preview_page = preview
         self.preview_tab = scrollable_workspace(preview)
@@ -284,6 +370,49 @@ class CaseReviewDialog(QDialog):
         file_layout.addWidget(self.forensics_table, 1)
         self.file_tab = scrollable_workspace(file_page)
         self.tabs.addTab(self.file_tab, "File checks")
+        classical_page = QWidget()
+        classical_layout = CompactPageLayout(classical_page)
+        classical_layout.setContentsMargins(6, 6, 6, 6)
+        self.classical_note = QLabel(
+            "Exploratory classical measurements. No validated fraud score."
+        )
+        self.classical_note.setWordWrap(True)
+        classical_layout.addWidget(self.classical_note)
+        measurement_legend = QLabel(
+            "Amber warning: descriptive or unavailable measurement | "
+            "Dash: not applicable. No validated authenticity result."
+        )
+        measurement_legend.setWordWrap(True)
+        classical_layout.addWidget(measurement_legend)
+        classical_actions = QHBoxLayout()
+        self.classical_button = QPushButton("Run image analyses")
+        self.classical_button.setObjectName("primary")
+        self.classical_button.setAutoDefault(False)
+        self.classical_button.clicked.connect(self._check_classical)
+        classical_actions.addWidget(self.classical_button)
+        self.classical_map_button = QPushButton("View diagnostic map")
+        self.classical_map_button.setAutoDefault(False)
+        self.classical_map_button.setEnabled(False)
+        self.classical_map_button.clicked.connect(self._open_classical_map)
+        classical_actions.addWidget(self.classical_map_button)
+        classical_actions.addStretch()
+        classical_layout.addLayout(classical_actions)
+        self.classical_table = EvidenceTable((0.19, 0.15, 0.33, 0.33))
+        self.classical_table.setObjectName("evidenceTable")
+        self.classical_table.setHorizontalHeaderLabels(
+            ["Analysis", "Measurement status", "Observation", "Limitation"]
+        )
+        self.classical_table.setWordWrap(True)
+        self.classical_table.setAlternatingRowColors(True)
+        self.classical_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.classical_table.verticalHeader().hide()
+        self.classical_table.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.classical_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.classical_table.currentCellChanged.connect(self._update_classical_map)
+        self.classical_table.cellDoubleClicked.connect(self._open_classical_map)
+        classical_layout.addWidget(self.classical_table, 1)
+        self.classical_tab = scrollable_workspace(classical_page)
+        self.tabs.addTab(self.classical_tab, "Image Forensics")
 
         model_page = QWidget()
         model_layout = CompactPageLayout(model_page)
@@ -367,13 +496,44 @@ class CaseReviewDialog(QDialog):
         self.review_next.setAutoDefault(False)
         self.review_next.setEnabled(False)
         self.review_next.clicked.connect(self._inspect_flagged_section)
-        overview_layout.addWidget(self.review_next)
         self.report_button = QPushButton("Investigation report")
         self.report_button.setAutoDefault(False)
         self.report_button.setEnabled(False)
         self.report_button.clicked.connect(self._open_investigation)
-        overview_layout.addWidget(self.report_button)
-        self.evidence_table = QTableWidget(0, 5)
+        self.run_all_button = QPushButton("Run all checks")
+        self.run_all_button.setObjectName("primary")
+        self.run_all_button.setAutoDefault(False)
+        self.run_all_button.setToolTip(
+            "Run full-photo OCR, consistency, file checks, classical analysis, AI models and geometry in order."
+        )
+        self.run_all_button.clicked.connect(self._run_all_checks)
+        self.stop_all_button = QPushButton("Stop after current")
+        self.stop_all_button.setAutoDefault(False)
+        self.stop_all_button.clicked.connect(self._stop_all_checks)
+        self.stop_all_button.hide()
+        batch_group = QWidget()
+        batch_actions = QHBoxLayout(batch_group)
+        batch_actions.setContentsMargins(0, 0, 0, 0)
+        batch_actions.addWidget(self.run_all_button)
+        batch_actions.addWidget(self.stop_all_button)
+        batch_actions.addStretch()
+        report_group = QWidget()
+        report_actions = QHBoxLayout(report_group)
+        report_actions.setContentsMargins(0, 0, 0, 0)
+        report_actions.addWidget(self.review_next)
+        report_actions.addWidget(self.report_button)
+        overview_layout.addWidget(AdaptiveToolbar(batch_group, report_group))
+        self.batch_status = QLabel()
+        self.batch_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.batch_status.setWordWrap(True)
+        self.batch_status.hide()
+        overview_layout.addWidget(self.batch_status)
+        self.batch_progress = QProgressBar()
+        self.batch_progress.setRange(0, 5)
+        self.batch_progress.setFormat("%v / %m stages")
+        self.batch_progress.hide()
+        overview_layout.addWidget(self.batch_progress)
+        self.evidence_table = EvidenceTable()
         self.evidence_table.setAccessibleName("Case evidence overview")
         self.evidence_table.setHorizontalHeaderLabels(
             ["Layer", "Source", "Status", "Observation", "Limitation / next step"]
@@ -384,25 +544,30 @@ class CaseReviewDialog(QDialog):
         self.evidence_table.setAlternatingRowColors(True)
         self.evidence_table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.evidence_table.verticalHeader().hide()
-        evidence_header = self.evidence_table.horizontalHeader()
-        for column in (0, 1, 2):
-            evidence_header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        for column in (3, 4):
-            evidence_header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
-        evidence_header.sectionResized.connect(
-            lambda *_: self.evidence_table.resizeRowsToContents()
-        )
+        self.evidence_table.setObjectName("evidenceTable")
+        self.evidence_table.setIconSize(QSize(16, 16))
         self.evidence_table.cellDoubleClicked.connect(self._open_evidence_source)
         overview_layout.addWidget(self.evidence_table, 1)
         self.evidence_tab = scrollable_workspace(overview)
-        self.tabs.addTab(self.evidence_tab, "Evidence Overview")
         visual_page = QWidget()
         visual_layout = CompactPageLayout(visual_page)
         visual_layout.setContentsMargins(6, 6, 6, 6)
         self.visual_note = QLabel("Visual geometry not assessed.")
         self.visual_note.setWordWrap(True)
         self.visual_note.setTextFormat(Qt.TextFormat.PlainText)
-        visual_layout.addWidget(self.visual_note)
+        visual_status_row = QHBoxLayout()
+        self.visual_help = QLabel()
+        self.visual_help.setFixedSize(18, 18)
+        visual_status_row.addWidget(self.visual_help)
+        visual_status_row.addWidget(self.visual_note, 1)
+        visual_layout.addLayout(visual_status_row)
+        apply_label_help(
+            self.visual_help,
+            self.visual_note,
+            "Visual validation",
+            "Visual geometry",
+            "Not available",
+        )
         self.visual_activity = QLabel("Load a verified photo to begin.")
         self.visual_activity.setTextFormat(Qt.TextFormat.PlainText)
         self.visual_activity.setWordWrap(True)
@@ -455,9 +620,11 @@ class CaseReviewDialog(QDialog):
         visual_layout.addWidget(self.visual_view)
         self.visual_tab = scrollable_workspace(visual_page)
         self.tabs.addTab(self.visual_tab, "Visual validation")
+        self.tabs.addTab(self.evidence_tab, "Evidence Overview")
         for index in range(self.tabs.count()):
             self._set_tab_mark(self.tabs.widget(index), ReviewMark.INFO)
         self.tabs.currentChanged.connect(self._resize_table_rows)
+        self.tabs.currentChanged.connect(self.evidence_table.schedule_reflow)
         self.result_source = QComboBox()
         self.result_source.setAccessibleName("OCR result source")
         self.result_source.setSizeAdjustPolicy(
@@ -596,11 +763,27 @@ class CaseReviewDialog(QDialog):
             )
             self.details.setText(reason)
             self.details.show()
+            self.preview_status.setText("Unavailable / integrity review")
+            apply_label_help(
+                self.preview_help,
+                self.preview_status,
+                "Document Preview",
+                "Source image",
+                self.preview_status.text(),
+            )
             self._set_tab_mark(self.preview_tab, ReviewMark.RISK, reason)
             self._show_file_checks(file_issue)
         else:
             self.card.set_asset(asset)
             self.visual_image.set_asset(asset)
+            self.preview_status.setText("Verified snapshot")
+            apply_label_help(
+                self.preview_help,
+                self.preview_status,
+                "Document Preview",
+                "Source image",
+                self.preview_status.text(),
+            )
             self._set_tab_mark(self.preview_tab, ReviewMark.PASS, "Stored photo matches and opens.")
         if asset is None:
             self.visual_activity.setText(
@@ -613,6 +796,7 @@ class CaseReviewDialog(QDialog):
             if isinstance(file_report.get("checks"), list):
                 self._show_file_checks(file_report, restored=True)
             self._show_visual(reports.get("visual"), restored=True)
+            self._show_classical(reports.get("classical"), restored=True)
             model_report = reports.get("models", {})
             if isinstance(model_report.get("results"), list):
                 self._show_models(
@@ -655,6 +839,8 @@ class CaseReviewDialog(QDialog):
             file_report=self._evidence_file,
             models=self._evidence_models,
             visual_report=self._visual_report,
+            classical_report=self._classical_report,
+            include_classical=True,
             image_width=getattr(self.card.asset, "width", None),
             image_height=getattr(self.card.asset, "height", None),
         )
@@ -663,6 +849,7 @@ class CaseReviewDialog(QDialog):
         source_tabs = {
             "Upload snapshot": self.preview_tab,
             "File and provenance": self.file_tab,
+            "Classical image analysis": self.classical_tab,
             "OCR comparison": self.ocr_tab,
             "Document consistency": self.consistency_tab,
             "Visual validation": self.visual_tab,
@@ -684,7 +871,7 @@ class CaseReviewDialog(QDialog):
                         self._tab_marks[tab]
                         if tab is not None
                         else {
-                            "Consider retake": ReviewMark.RISK,
+                            "Consider retake": ReviewMark.REVIEW,
                             "Pilot checks available": ReviewMark.PASS,
                             "Experimental result": ReviewMark.COMPLETE,
                             "Descriptive only": ReviewMark.COMPLETE,
@@ -692,7 +879,9 @@ class CaseReviewDialog(QDialog):
                     )
                     mark_item(self.evidence_table, item, mark)
                 self.evidence_table.setItem(row, col, item)
-        self.evidence_table.resizeRowsToContents()
+            apply_row_help(self.evidence_table, row, 2, "Evidence Overview")
+        self.evidence_table.reflow()
+        self.evidence_table.schedule_reflow()
         sources = [tab for tab in self._tab_marks if tab is not self.evidence_tab]
         marks = [self._tab_marks[tab] for tab in sources]
         highest = max(marks)
@@ -757,6 +946,8 @@ class CaseReviewDialog(QDialog):
             "Upload snapshot": self.tabs.widget(0),
             "File and provenance": self.file_tab,
             "Photo quality": self.file_tab,
+            "Card region quality": self.file_tab,
+            "Classical image analysis": self.classical_tab,
             "OCR comparison": self.ocr_tab,
             "Document consistency": self.consistency_tab,
             "DiffNet": self.model_tab,
@@ -855,6 +1046,7 @@ class CaseReviewDialog(QDialog):
             elif check.get("reason") and not optional_without_values:
                 result_item.setToolTip(check["reason"])
             self.form.setItem(row, 3, result_item)
+            apply_row_help(self.form, row, 3, "OCR Comparison")
             for column, score, tip in (
                 (
                     4,
@@ -926,6 +1118,7 @@ class CaseReviewDialog(QDialog):
                 if column == 1:
                     mark_item(self.consistency_table, item, mark)
                 self.consistency_table.setItem(row, column, item)
+            apply_row_help(self.consistency_table, row, 1, "Document Consistency")
         self.consistency_table.resizeRowsToContents()
         self._set_tab_mark(
             self.consistency_tab, max(marks, default=ReviewMark.INFO), "Offline field rules"
@@ -1019,6 +1212,91 @@ class CaseReviewDialog(QDialog):
         layout.addWidget(close)
         dialog.exec()
 
+    def _batch_steps(self):
+        # Preview integrity is checked at load and again by File checks.
+        # OCR recomputes document consistency using the newly saved comparison.
+        return (
+            ("OCR and document consistency", self.ocr_tab, self._batch_ocr),
+            ("File and photo checks", self.file_tab, self._check_file),
+            ("Classical image analysis", self.classical_tab, self._check_classical),
+            ("AI model checks", self.model_tab, self._check_models),
+            ("Visual geometry", self.visual_tab, self._check_visual),
+        )
+
+    def _run_all_checks(self):
+        if self.worker is not None or self._batch_active or not self._evidence_ready:
+            return
+        self._batch_active = True
+        self._batch_stop = False
+        self._batch_index = 0
+        self._batch_errors = []
+        self._batch_skipped = []
+        self.batch_progress.setValue(0)
+        self.batch_progress.show()
+        self.batch_status.show()
+        self.stop_all_button.setEnabled(True)
+        self.stop_all_button.show()
+        self.tabs.setCurrentWidget(self.evidence_tab)
+        self._advance_batch()
+
+    def _batch_ocr(self):
+        if self.case is not None:
+            self._run(partial(self._run_ocr, self.case, None), self._ocr_saved, ocr=True)
+
+    def _advance_batch(self):
+        steps = self._batch_steps()
+        while self._batch_index < len(steps) and not self._batch_stop:
+            name, tab, start = steps[self._batch_index]
+            self._batch_current = (name, tab)
+            self.batch_status.setText(f"Stage {self._batch_index + 1} of {len(steps)}: {name}")
+            start()
+            if self.worker is not None:
+                return
+            self._batch_skipped.append(name)
+            self._batch_index += 1
+            self.batch_progress.setValue(self._batch_index)
+        self._finish_batch()
+
+    def _batch_failed(self, message):
+        name, tab = self._batch_current
+        self._batch_errors.append(f"{name}: {message}")
+        self._set_tab_mark(tab, ReviewMark.REVIEW, "Latest check failed; prior evidence retained.")
+        if tab is self.ocr_tab:
+            self._set_tab_mark(
+                self.consistency_tab,
+                ReviewMark.REVIEW,
+                "Latest OCR failed; consistency not refreshed.",
+            )
+        self._refresh_evidence()
+
+    def _stop_all_checks(self):
+        if self._batch_active:
+            self._batch_stop = True
+            self.stop_all_button.setEnabled(False)
+            self.batch_status.setText("Stopping after the current check finishes.")
+
+    def _finish_batch(self):
+        self._batch_active = False
+        self._batch_current = None
+        self.stop_all_button.hide()
+        self.tabs.setCurrentWidget(self.evidence_tab)
+        self._refresh_evidence()
+        summary = (
+            f"Stopped after {self._batch_index} of {len(self._batch_steps())} stages."
+            if self._batch_stop
+            else "All available checks attempted."
+        )
+        if self._batch_errors:
+            summary += " Failed: " + "; ".join(self._batch_errors) + "."
+        if self._batch_skipped:
+            summary += " Skipped: " + ", ".join(self._batch_skipped) + " (unavailable input)."
+        if any(r.get("status") == "Not configured" for r in self._evidence_models):
+            summary += " One or more AI models are not configured."
+        summary += " Review the individual results; no decision was recorded."
+        self.batch_status.setText(summary)
+        self.message.clear()
+        self._update_controls()
+
     def _check_models(self):
         if self.case is not None and self.worker is None:
             asset = self.card.asset
@@ -1094,6 +1372,7 @@ class CaseReviewDialog(QDialog):
                 if col == 3:
                     item.setToolTip(result["detail"] if score is not None else detail)
                 self.model_table.setItem(row, col, item)
+            apply_row_help(self.model_table, row, 1, "AI model results")
         self.model_table.setVisible(bool(results))
         self._resize_model_table()
         completed = len(scores)
@@ -1196,6 +1475,9 @@ class CaseReviewDialog(QDialog):
         self._visual_report = report
         status, observation, points = self._visual_description()
         self.visual_note.setText(f"{status} | {observation}")
+        apply_label_help(
+            self.visual_help, self.visual_note, "Visual validation", "Visual geometry", status
+        )
         mark = (
             ReviewMark.REVIEW if status in {"Candidate only", "No candidate"} else ReviewMark.INFO
         )
@@ -1235,6 +1517,108 @@ class CaseReviewDialog(QDialog):
         if points:
             self.card.set_boundary(points)
             self.tabs.setCurrentWidget(self.tabs.widget(0))
+
+    def _current_classical_grid(self):
+        asset = self.card.asset
+        if asset is None:
+            return None
+        return diagnostic_grid(
+            self._classical_report,
+            asset.sha256,
+            self.classical_table.currentRow(),
+            asset.width,
+            asset.height,
+        )
+
+    def _current_classical_details(self):
+        asset = self.card.asset
+        if asset is None:
+            return None
+        return diagnostic_details(
+            self._classical_report,
+            asset.sha256,
+            self.classical_table.currentRow(),
+            asset.width,
+            asset.height,
+        )
+
+    def _update_classical_map(self, *_):
+        self.classical_map_button.setEnabled(
+            self.worker is None
+            and (
+                self._current_classical_grid() is not None
+                or self._current_classical_details() is not None
+            )
+        )
+
+    def _open_classical_map(self, *_):
+        if self.worker is not None:
+            return
+        grid = self._current_classical_grid()
+        details = self._current_classical_details()
+        if grid is None and details is None:
+            return
+        index = self.classical_table.currentRow()
+        result = self._classical_report["results"][index]
+        if grid is not None:
+            rect, values = grid
+            dialog = ClassicalMapDialog(
+                self.card.asset, result["tool"], rect, values, result["grid"]["unit"], self
+            )
+        else:
+            dialog = ClassicalDetailsDialog(self.card.asset, result["tool"], details, self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def _check_classical(self):
+        if self.case is not None and self.worker is None and self.card.asset is not None:
+            self._run(
+                partial(self._run_classical, self.case, self.card.asset), self._show_classical
+            )
+
+    def _run_classical(self, case, asset, cancel):
+        if asset.sha256 != case.image_sha256:
+            raise ValueError("Image analysis source mismatch.")
+        report = inspect_classical(case.image, asset, cancel)
+        if not cancel.is_set():
+            self.repository.save_forensics(case, "classical", report)
+        return report
+
+    def _show_classical(self, report, *, restored=False):
+        self._classical_report = report
+        rows = validated_rows(report, getattr(self.card.asset, "sha256", None))
+        self.classical_table.setRowCount(len(rows))
+        for index, result in enumerate(rows):
+            for col, key in enumerate(("tool", "status", "observation", "limitation")):
+                item = QTableWidgetItem(result[key])
+                item.setToolTip(result[key])
+                if key == "status":
+                    mark_measurement_item(self.classical_table, item, result[key])
+                self.classical_table.setItem(index, col, item)
+            apply_row_help(self.classical_table, index, 1, "Image Forensics")
+        self.classical_table.reflow()
+        self.classical_table.schedule_reflow()
+        count = sum(r["status"] == "Descriptive only" for r in rows)
+        applicable = sum(r["status"] != "Not applicable" for r in rows)
+        self._update_classical_map()
+        self.classical_note.setText(
+            f"{count}/{applicable or 6} applicable measurements; {len(rows) - applicable} not applicable. Manual review required; no validated fraud score. "
+            + (
+                "Saved report."
+                if restored and rows
+                else "Run on original photo; review limitations."
+            )
+        )
+        self._set_tab_mark(
+            self.classical_tab,
+            ReviewMark.REVIEW if rows else ReviewMark.INFO,
+            f"{count}/{applicable or 6} applicable measurements; manual review required. No authenticity conclusion.",
+        )
+        self._refresh_evidence()
+        if not restored:
+            self.message.setText("Classical analysis finished; review individual limitations.")
 
     def _check_file(self):
         if self.file_case is not None and self.worker is None:
@@ -1280,8 +1664,10 @@ class CaseReviewDialog(QDialog):
             _, status, _ = check
             annotation = priority or neutral_annotations.get(status, "Informational")
             mark = ReviewMark.INFO
-            if priority:
+            if priority in {"Integrity blocked", "Replacement needed"}:
                 mark = ReviewMark.RISK
+            elif priority:
+                mark = ReviewMark.REVIEW
             elif annotation == "No alert":
                 mark = ReviewMark.PASS
             for col, value in enumerate((*check, annotation)):
@@ -1289,11 +1675,14 @@ class CaseReviewDialog(QDialog):
                 if col == 1:
                     mark_item(self.forensics_table, item, mark)
                 self.forensics_table.setItem(row, col, item)
+            apply_row_help(self.forensics_table, row, 1, "File checks")
         self.forensics_table.resizeRowsToContents()
         outcomes = {name: status for name, status, _ in checks}
         file_mark = ReviewMark.INFO
-        if summary.priority != "No file alerts":
+        if summary.priority in {"Integrity blocked", "Replacement needed"}:
             file_mark = ReviewMark.RISK
+        elif summary.priority != "No file alerts":
+            file_mark = ReviewMark.REVIEW
         elif checks:
             file_mark = ReviewMark.REVIEW
             if (
@@ -1407,13 +1796,14 @@ class CaseReviewDialog(QDialog):
         self.result_source.setCurrentIndex(self.result_source.findData("admin"))
         self.result_source.blockSignals(False)
         self._show_comparison(result, admin_run=True)
-        self.tabs.setCurrentWidget(self.ocr_tab)
+        if not self._batch_active:
+            self.tabs.setCurrentWidget(self.ocr_tab)
         self.ocr_progress.update_stage(100, "OCR comparison saved.")
         self.message.setText("OCR comparison saved.")
 
     def _save(self):
         status = self.actions.currentData()
-        if status is None or self.worker is not None:
+        if status is None or self.worker is not None or self._batch_active:
             return
         reason = self.reason.text().strip()
         if status != APPROVED and not reason:
@@ -1503,6 +1893,8 @@ class CaseReviewDialog(QDialog):
         self.worker.failed.connect(self.message.setText, Qt.ConnectionType.QueuedConnection)
         if failed is not None:
             self.worker.failed.connect(failed, Qt.ConnectionType.QueuedConnection)
+        if self._batch_active:
+            self.worker.failed.connect(self._batch_failed, Qt.ConnectionType.QueuedConnection)
         self.worker.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         self.worker.start()
 
@@ -1518,13 +1910,28 @@ class CaseReviewDialog(QDialog):
             self.message.setText("AI analysis cancelled. Previous saved results retained.")
         if self.message.text() == "Working…":
             self.message.clear()
+        if self._batch_active:
+            if cancelled:
+                self._batch_stop = True
+                name, _ = self._batch_current
+                self._batch_errors.append(f"{name}: cancelled; previous evidence retained")
+            self._batch_index += 1
+            self.batch_progress.setValue(self._batch_index)
+            self._advance_batch()
+            return
         self._update_controls()
 
     def _update_controls(self):
+        self.run_all_button.setEnabled(
+            self.worker is None and not self._batch_active and self._evidence_ready
+        )
+        self.result_source.setEnabled(not self._batch_active)
         self.ocr_button.setEnabled(self.worker is None and self.case is not None)
         self.preview_ocr.setEnabled(self.worker is None and self.case is not None)
         self.forensics_button.setEnabled(self.worker is None and self.file_case is not None)
         self.model_button.setEnabled(self.worker is None and self.case is not None)
+        self.classical_button.setEnabled(self.worker is None and self.case is not None)
+        self._update_classical_map()
         model_scores = summarize_scores(
             self._evidence_models, getattr(self.card.asset, "sha256", None)
         )
@@ -1548,5 +1955,5 @@ class CaseReviewDialog(QDialog):
         self.save.setEnabled(active and self.actions.currentData() is not None)
 
     def done(self, result):
-        if self.worker is None:
+        if self.worker is None and not self._batch_active:
             super().done(result)

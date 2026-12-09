@@ -38,6 +38,9 @@ class ProfileRegistry:
                 raise ValueError("Duplicate document rule profile.")
             self._profiles[key] = profile
 
+    def profiles(self):
+        return tuple(self._profiles.values())
+
     def lookup(self, scope, revision):
         if not isinstance(scope, str) or not isinstance(revision, str):
             return None
