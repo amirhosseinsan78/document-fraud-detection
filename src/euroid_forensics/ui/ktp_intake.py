@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -379,7 +379,9 @@ class KtpIntakeDialog(QDialog):
     def _queue_page(self):
         page = QWidget()
         box = QVBoxLayout(page)
-        box.addWidget(_label("Latest 100 submissions · choose a row to review the form and photo"))
+        box.addWidget(
+            _label("Latest 100 submissions · click a row or select it and press Enter to review")
+        )
         self._queue_rows = ()
         self._queue_loaded = False
         self.queue_summary = _label("Queue not loaded.")
@@ -405,13 +407,17 @@ class KtpIntakeDialog(QDialog):
         self.queue.setHorizontalHeaderLabels(["Case ID", "Submitted (UTC)", "Document", "Status"])
         self.queue.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.queue.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.queue.setAccessibleName("Recent case submissions")
         self.queue.cellClicked.connect(self._open_review)
+        open_shortcut = QShortcut(self.queue)
+        open_shortcut.setKeys([QKeySequence(Qt.Key.Key_Return), QKeySequence(Qt.Key.Key_Enter)])
+        open_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        open_shortcut.setAutoRepeat(False)
+        open_shortcut.activated.connect(self._open_selected_case)
         self.queue.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.queue.horizontalHeader().setStretchLastSection(True)
         box.addWidget(self.queue, 1)
-        box.addWidget(
-            _button("Open selected case", lambda: self._open_review(self.queue.currentRow()))
-        )
+        box.addWidget(_button("Open selected case", self._open_selected_case))
         box.addWidget(_button("Refresh queue", self._refresh))
         self.queue_status.currentIndexChanged.connect(self._filter_queue)
         self.queue_search.textChanged.connect(self._filter_queue)
@@ -585,7 +591,7 @@ class KtpIntakeDialog(QDialog):
             self, "Choose NIK-side photo", "", "Images (*.jpg *.jpeg *.png)"
         )
         if filename:
-            self._clear_photo()
+            # Keep the current photo and review until the replacement decodes.
             self._run(partial(_load_attachment, Path(filename)), self._show_photo)
 
     def _clear_photo(self):
@@ -615,6 +621,7 @@ class KtpIntakeDialog(QDialog):
         self.preview.set_asset(asset)
         self.choose.setText("Replace photo")
         self.photo_status.setText(f"Photo loaded  |  {asset.width} x {asset.height} pixels")
+        self.confirm_side.setChecked(False)
         self.confirm_side.setEnabled(True)
         self.remove.setEnabled(True)
 
@@ -833,6 +840,9 @@ class KtpIntakeDialog(QDialog):
             if self._queue_rows
             else "No submitted cases."
         )
+
+    def _open_selected_case(self):
+        self._open_review(self.queue.currentRow())
 
     def _open_review(self, row, _column=0):
         if row < 0:

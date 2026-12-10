@@ -95,7 +95,16 @@ def test_ktp_submits_one_photo_to_persistent_queue(qtbot, tmp_path, monkeypatch)
     assert not repository.list_cases()
     # Back/forward with same photo preserves edits and avoids a second OCR.
     dialog.inputs["address"].setText("Corrected Lane")
+    original_attachment = dialog.attachment
+    original_extraction = dialog.extraction
     qtbot.mouseClick(dialog.back, Qt.MouseButton.LeftButton)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(corrupt), ""))
+    qtbot.mouseClick(dialog.choose, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: dialog.worker is None and "corrupt" in dialog.message.text())
+    assert dialog.attachment == original_attachment
+    assert dialog.extraction is original_extraction
+    assert dialog.preview.asset.sha256 == original_attachment[1]
+    assert dialog.confirm_side.isChecked()
     qtbot.mouseClick(dialog.next, Qt.MouseButton.LeftButton)
     assert dialog.inputs["address"].text() == "Corrected Lane"
     assert len(calls) == 1
@@ -216,3 +225,69 @@ def test_review_layout_has_compact_controls_and_readable_status(qtbot, tmp_path)
         assert dialog.next.isVisible()
         if width >= 980:
             assert dialog.review_table.horizontalScrollBar().maximum() == 0
+
+
+def test_queue_opens_keyboard_selected_case_with_enter(qtbot, tmp_path, monkeypatch):
+    class CaseDialogStub:
+        def __init__(self, repository, case_id, parent):
+            opened.append(case_id)
+
+        def exec(self):
+            pass
+
+        def deleteLater(self):
+            pass
+
+    opened = []
+    repository = CaseRepository(tmp_path / "cases.sqlite3")
+    monkeypatch.setattr(
+        repository,
+        "list_cases",
+        lambda: [
+            ("synthetic-a", "2026-01-01", "KTP", PENDING),
+            ("synthetic-b", "2026-01-01", "KTP", PENDING),
+        ],
+    )
+    monkeypatch.setattr("euroid_forensics.ui.ktp_intake.CaseReviewDialog", CaseDialogStub)
+    dialog = KtpIntakeDialog(repository)
+    qtbot.addWidget(dialog)
+    dialog.tabs.setCurrentIndex(1)
+    dialog.show()
+    dialog.queue.setFocus()
+    qtbot.waitUntil(dialog.queue.hasFocus)
+
+    for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        dialog.queue.setCurrentCell(0, 0)
+        qtbot.keyClick(dialog.queue, Qt.Key.Key_Down)
+        assert dialog.queue.currentRow() == 1
+        qtbot.keyClick(dialog.queue, key)
+        assert opened == ["synthetic-b"]
+        opened.clear()
+
+def test_replacing_a_photo_requires_confirmation_again(qtbot, tmp_path, monkeypatch):
+    dialog = KtpIntakeDialog(CaseRepository(tmp_path / "cases.sqlite3"))
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.country.setCurrentIndex(1)
+    dialog.document.setCurrentIndex(1)
+    qtbot.mouseClick(dialog.next, Qt.MouseButton.LeftButton)
+
+    first = tmp_path / "first.png"
+    replacement = tmp_path / "replacement.png"
+    Image.new("RGB", (200, 128), "blue").save(first)
+    Image.new("RGB", (200, 128), "green").save(replacement)
+    selection = iter([first, replacement])
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(next(selection)), ""))
+
+    qtbot.mouseClick(dialog.choose, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    assert dialog.attachment[0] == first.read_bytes()
+    dialog.confirm_side.setChecked(True)
+
+    qtbot.mouseClick(dialog.choose, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: dialog.worker is None)
+    assert dialog.attachment[0] == replacement.read_bytes()
+    assert dialog.preview.asset.sha256 == dialog.attachment[1]
+    assert not dialog.confirm_side.isChecked()
+    qtbot.mouseClick(dialog.next, Qt.MouseButton.LeftButton)
+    assert "confirm" in dialog.message.text()
