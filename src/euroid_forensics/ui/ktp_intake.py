@@ -822,12 +822,19 @@ class KtpIntakeDialog(QDialog):
             status=self.queue_status.currentData(),
             case_query=self.queue_search.text(),
         )
+        current = self.queue.item(self.queue.currentRow(), 0)
+        selected_case = current.text() if current is not None and current.isSelected() else None
         self.queue.clearSelection()
         self.queue.setCurrentCell(-1, -1)
         self.queue.setRowCount(len(rows))
+        selected_row = None
         for index, row in enumerate(rows):
             for column, value in enumerate(row):
                 self.queue.setItem(index, column, QTableWidgetItem(value))
+            if row[0] == selected_case:
+                selected_row = index
+        if selected_row is not None:
+            self.queue.selectRow(selected_row)
         self.queue_note.setText(
             f"Showing {len(rows)} of {len(self._queue_rows)} recent cases."
             if self._queue_rows

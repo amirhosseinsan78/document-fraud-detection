@@ -216,3 +216,33 @@ def test_review_layout_has_compact_controls_and_readable_status(qtbot, tmp_path)
         assert dialog.next.isVisible()
         if width >= 980:
             assert dialog.review_table.horizontalScrollBar().maximum() == 0
+
+
+def test_admin_queue_keeps_selected_case_when_refresh_reorders_rows(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+
+    repo = CaseRepository(tmp_path / "cases.sqlite3")
+    case_a = ("Case-A", "2026-01-02", "KTP", PENDING)
+    case_b = ("Case-B", "2026-01-01", "KTP", PENDING)
+    case_c = ("Case-C", "2026-01-03", "KTP", PENDING)
+    rows = [case_a, case_b]
+    monkeypatch.setattr(repo, "list_cases", lambda: list(rows))
+    dialog = KtpIntakeDialog(repo)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.tabs.setCurrentIndex(1)
+    refresh = next(b for b in dialog.findChildren(QPushButton) if b.text() == "Refresh queue")
+
+    dialog.queue.selectRow(1)
+    assert dialog.queue.item(dialog.queue.currentRow(), 0).text() == "Case-B"
+    rows[:] = [case_c, case_a, case_b]
+    refresh.click()
+    assert dialog.queue.currentRow() == 2
+    assert dialog.queue.item(2, 0).isSelected()
+
+    dialog.queue_search.setText("case-b")
+    assert dialog.queue.currentRow() == 0
+    assert dialog.queue.item(0, 0).text() == "Case-B"
+    dialog.queue_search.setText("case-a")
+    assert dialog.queue.currentRow() == -1
+    assert not dialog.queue.selectedItems()
