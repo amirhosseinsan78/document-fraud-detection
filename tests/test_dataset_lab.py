@@ -207,3 +207,37 @@ def test_benchmark_preserves_failure_diagnostics(tmp_path):
     assert all(row["TruFor_status"] == "Model process failed (exit code 1)." for row in rows)
     assert all(row["DiffNet_seconds"] == "1201.2" for row in rows)
     assert all(row["DiffNet"] == row["TruFor"] == "" for row in rows)
+
+
+def test_lab_cancel_controls_stay_disabled_until_worker_finishes(
+    qtbot, tmp_path, monkeypatch, open_lab
+):
+    dialog = open_lab(samples(tmp_path), tmp_path / "cancel.csv")
+    started = Event()
+    release = Event()
+
+    def hold_for_cleanup(records, output, cancel, progress, pause):
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr("euroid_forensics.ui.dataset_lab.benchmark", hold_for_cleanup)
+    dialog.confirm.setChecked(True)
+    dialog.run_button.click()
+    try:
+        qtbot.waitUntil(started.is_set)
+        assert dialog.pause_button.isEnabled()
+        assert dialog.cancel_button.isEnabled()
+        dialog.cancel_button.click()
+        assert dialog.status.text() == "Cancelling…"
+        # Apply another control refresh while cancellation cleanup is pending.
+        dialog.confirm.setChecked(False)
+        dialog.confirm.setChecked(True)
+        assert not dialog.cancel_button.isEnabled()
+        assert not dialog.pause_button.isEnabled()
+        assert not dialog.run_button.isEnabled()
+        assert dialog.root.isReadOnly()
+    finally:
+        release.set()
+        qtbot.waitUntil(lambda: dialog.worker is None)
+    assert dialog.run_button.isEnabled()
+    assert not dialog.root.isReadOnly()

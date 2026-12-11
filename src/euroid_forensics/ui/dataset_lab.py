@@ -115,8 +115,9 @@ class DatasetLab(QDialog):
         busy = self.worker is not None
         self.run_button.setEnabled(not busy and self.confirm.isChecked())
         self.mode.setEnabled(not busy)
-        self.pause_button.setEnabled(busy)
-        self.cancel_button.setEnabled(busy)
+        can_control = busy and not self.worker.cancel_event.is_set()
+        self.pause_button.setEnabled(can_control)
+        self.cancel_button.setEnabled(can_control)
         for field in (self.root, self.manifest, self.output):
             field.setReadOnly(busy)
 
@@ -200,8 +201,7 @@ class DatasetLab(QDialog):
         if self.worker:
             self.worker.cancel_event.set()
             self.worker.pause_event.clear()
-            self.cancel_button.setEnabled(False)
-            self.pause_button.setEnabled(False)
+            self.update_controls()
             self.status.setText("Cancelling…")
 
     def finished_run(self):
