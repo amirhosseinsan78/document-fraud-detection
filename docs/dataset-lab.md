@@ -100,8 +100,11 @@ part of this report viewer.
 
 The joint_coverage CLI audits existing DiffNet and TruFor research cache records
 against the reviewed manifests, source hashes, labels, split and checkpoint
-metadata. It exports aggregate coverage only, distinguishing missing, invalid
-and unscored records. Complete paired AI coverage is a prerequisite for further
+metadata. Version 3 reports aggregate valid, missing, invalid, unscored and
+paired counts for each partition and separately for altered and unaltered
+samples. Selected means manifest entries, not confirmed execution attempts.
+Older reports still open; their class breakdown is unavailable.
+Complete paired AI coverage is a prerequisite for further
 joint research, not a performance result or proof of independent validation.
 Open its JSON in Validation Results to inspect coverage. Existing cache files
 are not changed; no model scores, thresholds or operational profile are exported.

@@ -13,6 +13,8 @@ from euroid_forensics.image_processing.loading import read_image_bytes
 
 ENGINES = ("DiffNet", "TruFor")
 SPLITS = ("train", "validation", "retained", "excluded", "unused_development", "unused_retained")
+STATUSES = ("valid", "missing", "invalid", "unscored")
+CLASSES = {0: "unaltered", 1: "altered"}
 SCOPE = "FantasyID research only"
 LIMIT = 64_000
 
@@ -87,13 +89,15 @@ def audit(root, development, retained, diffnet_dir, trufor_dir):
     seen = set()
     reports = {}
     for name, rows in zip(SPLITS, parts, strict=True):
-        counts = {e: Counter() for e in ENGINES}
+        selected = Counter()
+        counts = {label: {e: Counter() for e in ENGINES} for label in CLASSES}
         paired = Counter()
         for path, group, label in rows:
             source = digest(read_image_bytes(path))
             if source in seen:
                 raise ValueError("Duplicate source bytes across research partitions.")
             seen.add(source)
+            selected[label] += 1
             statuses = {
                 e: record_status(
                     paths[e] / (group + ".json"),
@@ -109,23 +113,31 @@ def audit(root, development, retained, diffnet_dir, trufor_dir):
                 for e in ENGINES
             }
             for e, status in statuses.items():
-                counts[e][status] += 1
+                counts[label][e][status] += 1
             if all(s == "valid" for s in statuses.values()):
                 paired[label] += 1
         reports[name] = {
-            "attempted": len(rows),
+            "selected": len(rows),
             "engines": {
-                e: {s: counts[e][s] for s in ("valid", "missing", "invalid", "unscored")}
+                e: {s: sum(counts[label][e][s] for label in CLASSES) for s in STATUSES}
                 for e in ENGINES
             },
             "paired": sum(paired.values()),
+            "classes": {
+                class_name: {
+                    "selected": selected[label],
+                    "engines": {e: {s: counts[label][e][s] for s in STATUSES} for e in ENGINES},
+                    "paired": paired[label],
+                }
+                for label, class_name in CLASSES.items()
+            },
         }
     # Full coverage is a conservative prerequisite, not a guarantee of independent validation.
-    ready = all(reports[s]["paired"] == reports[s]["attempted"] for s in SPLITS[:3])
+    ready = all(reports[s]["paired"] == reports[s]["selected"] for s in SPLITS[:3])
     return {
         "kind": "joint_cache_coverage",
         "scope": SCOPE,
-        "analysis_version": 2,
+        "analysis_version": 3,
         "partitions": reports,
         "ai_cache_complete": ready,
         "limitations": "AI cache audit only. Classical outputs and joint performance not evaluated. Prior retained samples have been inspected. No operational profile.",

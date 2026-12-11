@@ -51,12 +51,38 @@ def metric_cells(metric, totals=None):
     return f"{auc:.3f}", f"{accuracy:.1%}", false, missed
 
 
+COVERAGE_ENGINES = ("DiffNet", "TruFor")
+COVERAGE_STATUSES = ("valid", "missing", "invalid", "unscored")
+COVERAGE_CLASSES = ("unaltered", "altered")
+
+
+def _coverage_counts(part, total_key, *, allow_empty):
+    require(isinstance(part, dict))
+    n, paired = count(part.get(total_key)), count(part.get("paired"))
+    require(paired <= n and (n > 0 or allow_empty))
+    engines = part.get("engines")
+    require(isinstance(engines, dict) and set(engines) == set(COVERAGE_ENGINES))
+    for engine in COVERAGE_ENGINES:
+        record = engines[engine]
+        require(isinstance(record, dict) and set(record) == set(COVERAGE_STATUSES))
+        require(sum(count(v) for v in record.values()) == n and paired <= record["valid"])
+    require(paired >= max(0, sum(engines[e]["valid"] for e in COVERAGE_ENGINES) - n))
+    return n, paired, engines
+
+
+def _coverage_rows(display, n, engines):
+    return [
+        (display, e, str(n), *(str(engines[e][s]) for s in COVERAGE_STATUSES))
+        for e in COVERAGE_ENGINES
+    ]
+
+
 def parse_joint_coverage(report):
     version = report.get("analysis_version")
-    require(type(version) is int and version in (1, 2))
+    require(type(version) is int and version in (1, 2, 3))
     parts = report.get("partitions")
     names = ("train", "validation", "retained", "excluded")
-    if version == 2:
+    if version >= 2:
         names += ("unused_development", "unused_retained")
     require(isinstance(parts, dict) and set(parts) == set(names))
     coverage, rows = [], []
@@ -64,33 +90,46 @@ def parse_joint_coverage(report):
     cohort_n = cohort_paired = all_n = all_paired = 0
     for name in names:
         part = parts[name]
-        require(isinstance(part, dict))
-        n, paired = count(part.get("attempted")), count(part.get("paired"))
-        require(paired <= n and (n > 0 or name.startswith("unused_")))
-        engines = part.get("engines")
-        require(isinstance(engines, dict) and set(engines) == {"DiffNet", "TruFor"})
-        for engine in ("DiffNet", "TruFor"):
-            record = engines[engine]
+        total_key = "selected" if version == 3 else "attempted"
+        n, paired, engines = _coverage_counts(
+            part, total_key, allow_empty=name.startswith("unused_")
+        )
+        display = name.replace("_", " ").title()
+        rows.extend(_coverage_rows(display if version == 3 else name.title(), n, engines))
+        line = f"{display}: {paired}/{n} paired AI results."
+        if version == 3:
+            classes = part.get("classes")
+            require(isinstance(classes, dict) and set(classes) == set(COVERAGE_CLASSES))
+            class_counts = [
+                _coverage_counts(classes[label], "selected", allow_empty=True)
+                for label in COVERAGE_CLASSES
+            ]
             require(
-                isinstance(record, dict)
-                and set(record) == {"valid", "missing", "invalid", "unscored"}
+                sum(c[0] for c in class_counts) == n and sum(c[1] for c in class_counts) == paired
             )
-            values = {k: count(v) for k, v in record.items()}
-            require(sum(values.values()) == n and paired <= values["valid"])
-            rows.append(
-                (
-                    name.title(),
-                    engine,
-                    str(n),
-                    str(values["valid"]),
-                    str(values["missing"]),
-                    str(values["invalid"]),
-                    str(values["unscored"]),
+            require(
+                all(
+                    sum(c[2][e][s] for c in class_counts) == engines[e][s]
+                    for e in COVERAGE_ENGINES
+                    for s in COVERAGE_STATUSES
                 )
             )
-        require(paired >= max(0, sum(engines[e]["valid"] for e in engines) - n))
-        display = name.replace("_", " ").title()
-        coverage.append(f"{display}: {paired}/{n} paired AI results.")
+            for label, (class_n, _, class_engines) in zip(
+                COVERAGE_CLASSES, class_counts, strict=True
+            ):
+                rows.extend(_coverage_rows(f"{display} / {label}", class_n, class_engines))
+            if n:
+                line += (
+                    " By class: "
+                    + ", ".join(
+                        f"{label} {class_paired}/{class_n}"
+                        for label, (class_n, class_paired, _) in zip(
+                            COVERAGE_CLASSES, class_counts, strict=True
+                        )
+                    )
+                    + " paired."
+                )
+        coverage.append(line)
         all_n += n
         all_paired += paired
         if name in ("train", "validation", "retained"):
@@ -102,7 +141,7 @@ def parse_joint_coverage(report):
         0,
         f"Research cohort: {cohort_paired}/{cohort_n} paired; {cohort_n - cohort_paired} unresolved.",
     )
-    scope_label = "Full manifest" if version == 2 else "Audited partitions (legacy report)"
+    scope_label = "Full manifest" if version >= 2 else "Audited partitions (legacy report)"
     coverage.insert(1, f"{scope_label}: {all_paired}/{all_n} paired.")
     require(report.get("ai_cache_complete") is ready)
     return {
@@ -111,10 +150,19 @@ def parse_joint_coverage(report):
             "AI cache complete; joint evaluation not yet performed."
             if ready
             else "Incomplete AI cache; joint evaluation blocked."
-        ),
+        )
+        + (" Class breakdown not recorded in this report." if version < 3 else ""),
         "coverage": coverage,
         "rows": rows,
-        "headers": ["Partition", "Engine", "Samples", "Valid", "Missing", "Invalid", "Unscored"],
+        "headers": [
+            "Partition / class" if version == 3 else "Partition",
+            "Engine",
+            "Selected" if version == 3 else "Samples",
+            "Valid",
+            "Missing",
+            "Invalid",
+            "Unscored",
+        ],
         "limitation": "Cache coverage only; not accuracy. Classical coverage not evaluated. Retained samples previously inspected; new independent test needed.",
     }
 
