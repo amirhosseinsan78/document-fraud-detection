@@ -144,3 +144,23 @@ by these research results.
 The current integration is a research pilot. The existing model weights are
 unchanged, and independent KTP-el accuracy has not been established. Review
 [model usage restrictions](model-deployment.md) before any further model work.
+
+### Metadata-only preflight for a fresh research dataset
+
+The existing Dataset Lab benchmark remains FantasyID-only. Before a separate
+research study, freeze the dataset and release identifier and check its declared
+split without opening images or running a model:
+
+```shell
+python tools/research_split_preflight.py reviewed-split.csv --dataset FictionalCards --version 1.0
+```
+
+Use the exact CSV columns `sample_id,partition,label,source_ids,sha256`. Use
+opaque IDs (not names or paths), partitions `validation` and `test` (optional
+`development`), and labels `0` (unaltered) or `1` (altered). Record all known
+original and donor family keys in the same namespace, separated by semicolons.
+Resolve lineage before making the manifest; the tool cannot infer missing
+relationships. Use one sample per family and list the reviewed SHA-256 digest.
+The JSON prints dataset/version and class totals only. It is not a score report
+or a manifest accepted by the Dataset Lab GUI. A passing check does not verify
+the actual image bytes, source labels, upstream training overlap, or accuracy.
