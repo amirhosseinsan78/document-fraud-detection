@@ -381,7 +381,8 @@ class MainWindow(QMainWindow):
             return
         assets = dict(self.assets)
         regions = {side: self.views[side].region for side in assets}
-        self.invalidate_report()
+        # Input changes clear the report separately. Keep the last complete
+        # result for unchanged inputs until a replacement is ready.
         self.start_worker(
             partial(analyze, assets, regions),
             self.accept_report,
@@ -408,7 +409,12 @@ class MainWindow(QMainWindow):
     def processing_error(self, message):
         if self.worker and not self.worker.cancel_event.is_set():
             QMessageBox.warning(self, "Image processing error", message)
-            self.statusBar().showMessage("Processing failed · Previous inputs are unchanged")
+            message = (
+                "Processing failed · Previous result kept"
+                if self.report is not None
+                else "Processing failed · Previous inputs are unchanged"
+            )
+            self.statusBar().showMessage(message)
 
     def worker_finished(self):
         worker = self.worker
@@ -417,7 +423,12 @@ class MainWindow(QMainWindow):
         worker.deleteLater()
         self.update_controls()
         if cancelled:
-            self.statusBar().showMessage("Cancelled · No analysis result saved")
+            message = (
+                "Cancelled · Previous result kept"
+                if self.report is not None
+                else "Cancelled · No analysis result saved"
+            )
+            self.statusBar().showMessage(message)
         if self._close_pending:
             self.close()
 

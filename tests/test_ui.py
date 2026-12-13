@@ -135,6 +135,45 @@ def test_cancellation_and_close_do_not_publish_partial_results(window, qtbot):
     assert not accepted and not window.isVisible()
 
 
+@pytest.mark.parametrize("cancel_repeat", [False, True], ids=["failure", "cancellation"])
+def test_repeat_analysis_keeps_last_result_on_failure_or_cancel(
+    window, qtbot, assets, monkeypatch, cancel_repeat
+):
+    window.accept_demo(assets)
+    qtbot.mouseClick(window.analyze_button, Qt.MouseButton.LeftButton)
+    idle(qtbot, window)
+    original = window.report
+    assert original is not None and not window.repository.list_reports()
+    findings = window.findings.toPlainText()
+    started, release = Event(), Event()
+    errors = []
+
+    def fail_repeat(assets, regions, cancel):
+        started.set()
+        if not release.wait(5):
+            raise ValueError("Synthetic test did not release the worker")
+        raise ValueError("Synthetic analysis failure")
+
+    monkeypatch.setattr("euroid_forensics.ui.main_window.analyze", fail_repeat)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: errors.append(args[2]))
+    qtbot.mouseClick(window.analyze_button, Qt.MouseButton.LeftButton)
+    try:
+        qtbot.waitUntil(started.is_set)
+        assert not window.save_button.isEnabled()
+        if cancel_repeat:
+            qtbot.mouseClick(window.cancel_button, Qt.MouseButton.LeftButton)
+    finally:
+        release.set()
+    idle(qtbot, window)
+    assert window.report is original
+    assert window.findings.toPlainText() == findings
+    assert "Previous result kept" in window.statusBar().currentMessage()
+    assert window.save_button.isEnabled()
+    assert errors == ([] if cancel_repeat else ["Synthetic analysis failure"])
+    window.views["front"].set_region(Region(140, 110, 300, 300))
+    assert window.report is None and not window.save_button.isEnabled()
+
+
 def test_small_roi_drag_clears_prior_selection(window, qtbot, assets):
     window.accept_demo(assets)
     view = window.views["front"]
